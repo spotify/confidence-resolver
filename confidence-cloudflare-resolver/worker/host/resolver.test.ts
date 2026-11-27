@@ -18,6 +18,7 @@ const compile = (bytes: Uint8Array) =>
 
 const testdata = new URL('../../../openfeature-provider/testdata/modules/', import.meta.url);
 const flagModule = compile(readFileSync(new URL('basic-st.wasm', testdata)));
+const intakeModule = compile(readFileSync(new URL('intake-st.wasm', testdata)));
 const threadedModule = compile(readFileSync(new URL('basic.wasm', testdata)));
 const filterModule = compile(readFileSync(new URL('../assets/dedupe-filter.wasm', import.meta.url)));
 
@@ -59,14 +60,14 @@ class FakeStore implements MaterializationStore {
     await this.onRead();
     return this.records.filter(r => requested.some(q => q.unit === r.unit && q.materialization === r.materialization));
   }
-  async write(assignments: Materialization_Record[]) {
+  write(assignments: Materialization_Record[]) {
     this.writes.push(...assignments);
   }
 }
 
-function request(unit: string, flag: string, apply = true, clientSecret = 'test-secret') {
+function request(unit: string, flag: string | string[], apply = true, clientSecret = 'test-secret') {
   return ResolveFlagsRequest.fromPartial({
-    flags: [flag],
+    flags: Array.isArray(flag) ? flag : [flag],
     clientSecret,
     apply,
     evaluationContext: { targeting_key: unit },
@@ -151,14 +152,56 @@ describe('Resolver', () => {
       expect(resolver.discardCalls()).toBe(0);
     });
 
-    it('discards the process once when the store read fails', async () => {
+    it('resolves without materializations when there is no store', async () => {
       const { resolver } = newResolver();
+      const response = await resolver.resolve(request('u1', ['flags/sticky', 'flags/plain']));
+      const byFlag = Object.fromEntries(response.resolvedFlags.map(f => [f.flag, f]));
+      expect(byFlag['flags/sticky']?.reason).toBe(ResolveReason.RESOLVE_REASON_MATERIALIZATION_NOT_SUPPORTED);
+      expect(byFlag['flags/sticky']?.variant).toBe('');
+      expect(byFlag['flags/plain']?.variant).toBe('flags/plain/variants/on');
+      expect(resolver.discardCalls()).toBe(0);
+    });
+
+    it('resolves without materializations when the store read fails, and reports it', async () => {
+      const { resolver, failures } = newResolver({ module: intakeModule });
       const store = new FakeStore([], () => {
         throw new Error('kv down');
       });
-      await expect(resolve(resolver, 'u1', 'flags/sticky', true, store)).rejects.toThrow(/materialization read failed/);
-      expect(resolver.discardCalls()).toBe(1);
-      expect((await resolve(resolver, 'u2', 'flags/plain')).resolvedFlags).toHaveLength(1);
+      const response = await resolve(resolver, 'u1', 'flags/intake', true, store);
+      expect(response.resolvedFlags[0]?.reason).toBe(ResolveReason.RESOLVE_REASON_MATERIALIZATION_NOT_SUPPORTED);
+      expect(store.writes).toEqual([]); // an outage must not overwrite the real assignment
+      expect(failures).toHaveLength(1);
+      expect(String(failures[0])).toMatch(/materialization read failed/);
+      expect(resolver.discardCalls()).toBe(0);
+    });
+
+    it('writes the assignment of a new unit, and keeps a recorded one', async () => {
+      const { resolver } = newResolver({ module: intakeModule });
+      const fresh = new FakeStore();
+      const first = await resolve(resolver, 'u1', 'flags/intake', true, fresh);
+      const variant = first.resolvedFlags[0]?.variant;
+      expect(variant).toMatch(/^flags\/intake\/variants\/[ab]$/);
+      expect(fresh.writes).toEqual([
+        { unit: 'u1', materialization: 'materializedSegments/intake', rule: 'flags/intake/rules/experiment', variant },
+      ]);
+
+      const other = variant === 'flags/intake/variants/a' ? 'flags/intake/variants/b' : 'flags/intake/variants/a';
+      const recorded = new FakeStore([{ ...fresh.writes[0]!, variant: other }]);
+      const again = await resolve(resolver, 'u1', 'flags/intake', true, recorded);
+      expect(again.resolvedFlags[0]?.variant).toBe(other);
+      expect(recorded.writes).toEqual([]);
+    });
+
+    it('does not wait for writes, and reports a write that throws', async () => {
+      const { resolver, failures } = newResolver({ module: intakeModule });
+      const store: MaterializationStore = {
+        read: async () => [],
+        write: () => {
+          throw new Error('store full');
+        },
+      };
+      expect((await resolver.resolve(request('u1', 'flags/intake'), store)).resolvedFlags).toHaveLength(1);
+      expect(String(failures[0])).toMatch(/materialization write failed/);
     });
 
     it('interleaves suspended resolves', async () => {

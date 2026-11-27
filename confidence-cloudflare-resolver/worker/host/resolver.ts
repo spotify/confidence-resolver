@@ -23,8 +23,11 @@ import { type OptionalExport, type RequiredExport, validateModule } from './modu
 export interface MaterializationStore {
   /** Answers the requested records. Omitted records are absent. */
   read(requested: Materialization_Record[]): Promise<Materialization_Record[]>;
-  /** Stores assignments the module produced. */
-  write(assignments: Materialization_Record[]): Promise<void>;
+  /**
+   * Stores assignments the module produced. Fire and forget, as the Go and Java adapters: the
+   * resolve doesn't wait for it, and the store reports its own failures.
+   */
+  write(assignments: Materialization_Record[]): void;
 }
 
 export interface HostConfig {
@@ -77,6 +80,9 @@ export class PoisonedError extends Error {
 
 const APPLY_UNKNOWN_CLIENT = 4;
 
+/** A null slice: resuming with it finishes a resolve without materializations. */
+const NULL_SLICE = 0n;
+
 export class Resolver {
   private current: Instance | undefined;
   private discards = 0;
@@ -87,10 +93,14 @@ export class Resolver {
 
   /**
    * Resolves flags. If the module suspends for materializations, reads them from `store` and
-   * resumes; writes the assignments it produced to `store`; reports the latency to the module.
-   * Every path that doesn't resume a suspended process discards it, exactly once.
+   * resumes; hands the assignments it produced to `store`; reports the latency to the module.
+   *
+   * Without a store, or if the store read fails, the process is resumed with a null slice: flags
+   * that need materializations resolve as `MATERIALIZATION_NOT_SUPPORTED`, the others normally,
+   * and nothing is written, so a store outage can't overwrite assignments. Every path that doesn't
+   * resume a suspended process discards it, exactly once.
    */
-  async resolve(request: ResolveFlagsRequest, store: MaterializationStore): Promise<ResolveFlagsResponse> {
+  async resolve(request: ResolveFlagsRequest, store?: MaterializationStore): Promise<ResolveFlagsResponse> {
     const now = this.config.now ?? Date.now;
     const started = now();
     const bytes = ResolveFlagsRequest.encode(request).finish();
@@ -100,23 +110,28 @@ export class Resolver {
     if (outcome.kind === 'suspended') {
       const { processId } = outcome;
       // From here this call owns the process: every path that doesn't resume it discards it.
-      let records: Materialization_Record[];
-      try {
-        records = await store.read(outcome.reads);
-      } catch (error) {
-        this.discard(instance, processId);
-        throw new Error('materialization read failed', { cause: error });
+      let records: Materialization_Record[] | undefined;
+      if (store) {
+        try {
+          records = await store.read(outcome.reads);
+        } catch (error) {
+          this.config.reportFailure(
+            new Error('materialization read failed; resolving without materializations', { cause: error }),
+          );
+        }
       }
       if (instance !== this.current) {
         // A trap during the read replaced the instance; the process died with its memory.
         throw new PoisonedError('module instance trapped while the resolve was suspended');
       }
-      let arg: bigint;
-      try {
-        arg = instance.write(Materialization.encode({ records }).finish());
-      } catch (error) {
-        this.discard(instance, processId);
-        throw error;
+      let arg = NULL_SLICE;
+      if (records) {
+        try {
+          arg = instance.write(Materialization.encode({ records }).finish());
+        } catch (error) {
+          this.discard(instance, processId);
+          throw error;
+        }
       }
       outcome = instance.outcome(instance.call(e => e.resolve_process_resume(processId, arg)));
       if (outcome.kind === 'suspended') {
@@ -130,11 +145,11 @@ export class Resolver {
       const micros = BigInt(Math.max(0, Math.round((now() - started) * 1000)));
       instance.call(() => observe(outcome.clientIndex, micros));
     }
-    if (outcome.writes.length > 0) {
+    if (store && outcome.writes.length > 0) {
       try {
-        await store.write(outcome.writes);
+        store.write(outcome.writes);
       } catch (error) {
-        throw new Error('materialization write failed', { cause: error });
+        this.config.reportFailure(new Error('materialization write failed', { cause: error }));
       }
     }
     return outcome.response;
