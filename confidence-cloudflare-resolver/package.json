@@ -19,6 +19,7 @@
     "prettier": "3.9.6",
     "ts-proto": "2.18.5",
     "typescript": "5.9.3",
-    "vitest": "4.1.7"
+    "vitest": "4.1.7",
+    "wrangler": "4.162.0"
   }
 }

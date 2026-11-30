@@ -50,6 +50,11 @@ export interface HostConfig {
   onPoison(error: PoisonedError): void;
   /** Milliseconds since the epoch. Defaults to `Date.now`. */
   now?: () => number;
+  /**
+   * Awaited before a resolve's latency is measured. Workers freeze the clock during synchronous
+   * work; `scheduler.wait(0)` lets it catch up.
+   */
+  settleClock?: () => Promise<void>;
 }
 
 /**
@@ -159,6 +164,7 @@ export class Resolver {
     }
 
     const observe = instance.optional('observe_client_resolve_latency');
+    if (observe && this.config.settleClock) await this.config.settleClock();
     if (observe && instance === this.current) {
       const micros = BigInt(Math.max(0, Math.round((now() - started) * 1000)));
       const { clientIndex } = outcome;
