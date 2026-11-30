@@ -8,7 +8,14 @@ import {
   WriteFlagLogsRequest,
 } from '../proto/confidence/flags/wasm/v1/api';
 import { ALWAYS_SEEN, dedupeFilter, type Filter, NEVER_SEEN } from './filter';
-import { type HostConfig, type MaterializationStore, PoisonedError, ResolveError, Resolver } from './resolver';
+import {
+  type Context,
+  type HostConfig,
+  type MaterializationStore,
+  PoisonedError,
+  ResolveError,
+  Resolver,
+} from './resolver';
 import { InvalidModuleError, validateModule } from './module';
 
 // Tests run in Node, which compiles wasm at runtime; the Workers types declare Module abstract because
@@ -39,13 +46,16 @@ function newResolver(overrides: Partial<HostConfig> = {}) {
     module: flagModule,
     applyFilter: dedupeFilter(filterModule, 8),
     schemaFilter: dedupeFilter(filterModule, 2),
-    writeLogs: b => logs.push(b),
+    writeLogs: b => void logs.push(b),
     reportFailure: e => failures.push(e),
     onPoison: e => poisons.push(e),
     ...overrides,
   });
   return { resolver, logs, failures, poisons };
 }
+
+/** A request context for calls that don't check what is handed to waitUntil. */
+const ctx: Context = { waitUntil: () => {} };
 
 /** A store answering from a fixed record list, counting calls. */
 class FakeStore implements MaterializationStore {
@@ -75,12 +85,12 @@ function request(unit: string, flag: string | string[], apply = true, clientSecr
 }
 
 function resolve(resolver: Resolver, unit: string, flag: string, apply = true, store = new FakeStore()) {
-  return resolver.resolve(request(unit, flag, apply), store);
+  return resolver.resolve(request(unit, flag, apply), ctx, store);
 }
 
 /** Flushes and returns the number of FlagAssigned entries emitted. */
 function flushAssigned(resolver: Resolver, logs: Uint8Array[]): number {
-  resolver.flushLogs();
+  resolver.flushLogs(ctx);
   const n = logs.reduce((sum, b) => sum + WriteFlagLogsRequest.decode(b).flagAssigned.length, 0);
   logs.length = 0;
   return n;
@@ -119,7 +129,7 @@ describe('Resolver', () => {
   it('resolves a plain flag', async () => {
     const { resolver } = newResolver();
     const store = new FakeStore();
-    const response = await resolver.resolve(request('u1', 'flags/plain'), store);
+    const response = await resolver.resolve(request('u1', 'flags/plain'), ctx, store);
     expect(response.resolvedFlags).toHaveLength(1);
     const [flag] = response.resolvedFlags;
     expect(flag?.flag).toBe('flags/plain');
@@ -132,7 +142,9 @@ describe('Resolver', () => {
 
   it('rejects an unknown client secret', async () => {
     const { resolver } = newResolver();
-    const error = await resolver.resolve(request('u1', 'flags/plain', true, 'nope'), new FakeStore()).catch(e => e);
+    const error = await resolver
+      .resolve(request('u1', 'flags/plain', true, 'nope'), ctx, new FakeStore())
+      .catch(e => e);
     expect(error).toBeInstanceOf(ResolveError);
     expect((error as ResolveError).code).toBe(ResolveProcessResponse_Error_Code.UNAUTHENTICATED);
   });
@@ -154,7 +166,7 @@ describe('Resolver', () => {
 
     it('resolves without materializations when there is no store', async () => {
       const { resolver } = newResolver();
-      const response = await resolver.resolve(request('u1', ['flags/sticky', 'flags/plain']));
+      const response = await resolver.resolve(request('u1', ['flags/sticky', 'flags/plain']), ctx);
       const byFlag = Object.fromEntries(response.resolvedFlags.map(f => [f.flag, f]));
       expect(byFlag['flags/sticky']?.reason).toBe(ResolveReason.RESOLVE_REASON_MATERIALIZATION_NOT_SUPPORTED);
       expect(byFlag['flags/sticky']?.variant).toBe('');
@@ -200,7 +212,7 @@ describe('Resolver', () => {
           throw new Error('store full');
         },
       };
-      expect((await resolver.resolve(request('u1', 'flags/intake'), store)).resolvedFlags).toHaveLength(1);
+      expect((await resolver.resolve(request('u1', 'flags/intake'), ctx, store)).resolvedFlags).toHaveLength(1);
       expect(String(failures[0])).toMatch(/materialization write failed/);
     });
 
@@ -232,6 +244,18 @@ describe('Resolver', () => {
       for (const b of logs) expect(b.length).toBeLessThanOrEqual(512 * 1024);
     });
 
+    it('hands a delivery to the waitUntil of the call that emitted it', async () => {
+      const delivery = Promise.resolve();
+      const { resolver } = newResolver({ writeLogs: () => delivery });
+      await resolve(resolver, 'u1', 'flags/plain');
+      const held: Promise<unknown>[] = [];
+      const other: Promise<unknown>[] = [];
+      await resolver.resolve(request('u2', 'flags/plain'), { waitUntil: p => other.push(p) });
+      resolver.flushLogs({ waitUntil: p => held.push(p) });
+      expect(held).toEqual([delivery]);
+      expect(other).toEqual([]);
+    });
+
     it('dedupes exposures with the dedupe filter', async () => {
       const { resolver, logs } = newResolver();
       await resolve(resolver, 'u1', 'flags/plain');
@@ -261,6 +285,7 @@ describe('Resolver', () => {
           clientSecret: 'test-secret',
           resolveToken: response.resolveToken,
         }),
+        ctx,
       );
       expect(flushAssigned(resolver, logs)).toBe(1);
     });
@@ -273,7 +298,7 @@ describe('Resolver', () => {
         clientSecret: 'nope',
         resolveToken: response.resolveToken,
       });
-      expect(() => resolver.applyFlags(apply)).toThrow(ResolveError);
+      expect(() => resolver.applyFlags(apply, ctx)).toThrow(ResolveError);
     });
 
     it('reports a failing log receiver and keeps resolving', async () => {
@@ -282,7 +307,7 @@ describe('Resolver', () => {
       });
       const { resolver, failures } = newResolver({ writeLogs });
       await resolve(resolver, 'u1', 'flags/plain');
-      resolver.flushLogs();
+      resolver.flushLogs(ctx);
       expect(writeLogs).toHaveBeenCalled();
       expect(failures).toHaveLength(1);
       expect((await resolve(resolver, 'u2', 'flags/plain')).resolvedFlags).toHaveLength(1);
@@ -290,7 +315,7 @@ describe('Resolver', () => {
 
     it('does nothing on flush before the first call', () => {
       const { resolver, logs } = newResolver();
-      resolver.flushLogs();
+      resolver.flushLogs(ctx);
       expect(logs).toEqual([]);
       expect(resolver.memoryBytes()).toBe(0);
     });

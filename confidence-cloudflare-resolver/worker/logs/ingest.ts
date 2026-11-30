@@ -1,0 +1,96 @@
+// Ships the module's flag logs to Confidence ingestion: each WriteFlagLogsRequest verbatim, as
+// protobuf, with the module's log token.
+//
+// Each batch is delivered on its own, starting at once, so its delivery belongs to the request
+// whose module call emitted it (background work in a Worker belongs to one request). Batches may
+// arrive out of order; each WriteFlagLogsRequest stands alone.
+
+export const DEFAULT_INGEST_URL = 'https://ingestion.confidence.dev/v1/flagLogs:write';
+
+export interface IngestOptions {
+  /** The log token from the ClientModule. */
+  logToken: string;
+  /** Receives dropped and undeliverable batches. */
+  reportFailure(error: unknown): void;
+  /** Deliveries in flight before new batches are dropped. Default 32 (≤ 16 MiB). */
+  maxPending?: number;
+  /** Attempts per batch, retrying network errors, 408, 429 and 5xx. Default 3. */
+  maxAttempts?: number;
+  /** Timeout per attempt. Default 5 s. */
+  attemptTimeoutMs?: number;
+  /** Backoff before attempt n+1: retryBaseMs × 4ⁿ⁻¹. Default 250 ms (250, 1000). */
+  retryBaseMs?: number;
+  /** For tests. */
+  url?: string;
+  fetch?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export class IngestSink {
+  private pending = 0;
+  private dropped = 0;
+
+  constructor(private readonly options: IngestOptions) {}
+
+  /**
+   * Starts delivering a batch and returns its delivery, which never rejects: failures are
+   * reported. Never blocks (it runs inside a module call); beyond `maxPending` deliveries in flight
+   * the batch is dropped and reported.
+   */
+  send(batch: Uint8Array): Promise<void> {
+    if (this.pending >= (this.options.maxPending ?? 32)) {
+      this.dropped++;
+      this.options.reportFailure(
+        new Error(`flag-log queue full: dropped a batch of ${batch.length} bytes (${this.dropped} dropped so far)`),
+      );
+      return Promise.resolve();
+    }
+    this.pending++;
+    return this.deliver(batch)
+      .catch((error: unknown) => {
+        this.options.reportFailure(error);
+      })
+      .finally(() => this.pending--);
+  }
+
+  /** Batches dropped because too many deliveries were in flight. */
+  droppedBatches(): number {
+    return this.dropped;
+  }
+
+  private async deliver(batch: Uint8Array): Promise<void> {
+    const { maxAttempts = 3, retryBaseMs = 250 } = this.options;
+    const sleep = this.options.sleep ?? (ms => new Promise<void>(r => setTimeout(r, ms)));
+    let last: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      if (attempt > 1) await sleep(retryBaseMs * 4 ** (attempt - 2));
+      try {
+        const response = await this.post(batch);
+        if (response.ok) return;
+        await response.body?.cancel();
+        last = new Error(`flag-log delivery: HTTP ${response.status}`);
+        if (!retryable(response.status)) break;
+      } catch (error) {
+        last = error; // network error or timeout: retryable
+      }
+    }
+    throw new Error(`flag-log delivery of ${batch.length} bytes failed; dropping it`, { cause: last });
+  }
+
+  private post(batch: Uint8Array): Promise<Response> {
+    const doFetch = this.options.fetch ?? ((input, init) => fetch(input, init));
+    return doFetch(this.options.url ?? DEFAULT_INGEST_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-protobuf',
+        Authorization: `Bearer ${this.options.logToken}`,
+      },
+      body: batch,
+      signal: AbortSignal.timeout(this.options.attemptTimeoutMs ?? 5_000),
+    });
+  }
+}
+
+function retryable(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}

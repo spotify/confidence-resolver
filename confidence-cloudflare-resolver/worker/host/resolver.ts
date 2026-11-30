@@ -36,10 +36,11 @@ export interface HostConfig {
   applyFilter: Filter;
   schemaFilter: Filter;
   /**
-   * Receives each serialized `WriteFlagLogsRequest` the module emits. Called inside a module call:
-   * it must not block or call back into the Resolver. The bytes are owned by the receiver.
+   * Receives each serialized `WriteFlagLogsRequest` the module emits, and may return its delivery,
+   * which is passed to the `waitUntil` of the request whose call emitted it. Called inside a module
+   * call: it must not block or call back into the Resolver. The bytes are owned by the receiver.
    */
-  writeLogs(request: Uint8Array): void;
+  writeLogs(request: Uint8Array): Promise<unknown> | void;
   /** Receives errors raised inside host callbacks. */
   reportFailure(error: unknown): void;
   /**
@@ -49,6 +50,14 @@ export interface HostConfig {
   onPoison(error: PoisonedError): void;
   /** Milliseconds since the epoch. Defaults to `Date.now`. */
   now?: () => number;
+}
+
+/**
+ * The request a call runs for, as the Worker's ExecutionContext. Background work in a Worker
+ * belongs to one request, so log deliveries a call triggers are handed to that request.
+ */
+export interface Context {
+  waitUntil(promise: Promise<unknown>): void;
 }
 
 /** A resolve the module rejected (`ResolveProcessResponse.Error`). */
@@ -100,12 +109,18 @@ export class Resolver {
    * and nothing is written, so a store outage can't overwrite assignments. Every path that doesn't
    * resume a suspended process discards it, exactly once.
    */
-  async resolve(request: ResolveFlagsRequest, store?: MaterializationStore): Promise<ResolveFlagsResponse> {
+  async resolve(
+    request: ResolveFlagsRequest,
+    ctx: Context,
+    store?: MaterializationStore,
+  ): Promise<ResolveFlagsResponse> {
     const now = this.config.now ?? Date.now;
     const started = now();
     const bytes = ResolveFlagsRequest.encode(request).finish();
     const instance = this.instance();
-    let outcome = instance.outcome(instance.call(e => e.resolve_process_start(instance.write(bytes))));
+    let outcome = instance.within(ctx, () =>
+      instance.outcome(instance.call(e => e.resolve_process_start(instance.write(bytes)))),
+    );
 
     if (outcome.kind === 'suspended') {
       const { processId } = outcome;
@@ -124,26 +139,30 @@ export class Resolver {
         // A trap during the read replaced the instance; the process died with its memory.
         throw new PoisonedError('module instance trapped while the resolve was suspended');
       }
-      let arg = NULL_SLICE;
-      if (records) {
-        try {
-          arg = instance.write(Materialization.encode({ records }).finish());
-        } catch (error) {
-          this.discard(instance, processId);
-          throw error;
+      outcome = instance.within(ctx, () => {
+        let arg = NULL_SLICE;
+        if (records) {
+          try {
+            arg = instance.write(Materialization.encode({ records }).finish());
+          } catch (error) {
+            this.discard(instance, processId);
+            throw error;
+          }
         }
-      }
-      outcome = instance.outcome(instance.call(e => e.resolve_process_resume(processId, arg)));
-      if (outcome.kind === 'suspended') {
-        this.discard(instance, outcome.processId);
-        throw new Error('resolve suspended again after resume');
-      }
+        const resumed = instance.outcome(instance.call(e => e.resolve_process_resume(processId, arg)));
+        if (resumed.kind === 'suspended') {
+          this.discard(instance, resumed.processId);
+          throw new Error('resolve suspended again after resume');
+        }
+        return resumed;
+      });
     }
 
     const observe = instance.optional('observe_client_resolve_latency');
     if (observe && instance === this.current) {
       const micros = BigInt(Math.max(0, Math.round((now() - started) * 1000)));
-      instance.call(() => observe(outcome.clientIndex, micros));
+      const { clientIndex } = outcome;
+      instance.within(ctx, () => instance.call(() => observe(clientIndex, micros)));
     }
     if (store && outcome.writes.length > 0) {
       try {
@@ -156,10 +175,10 @@ export class Resolver {
   }
 
   /** Applies flags from a (decrypted) resolve token. */
-  applyFlags(request: ApplyFlagsRequest): void {
+  applyFlags(request: ApplyFlagsRequest, ctx: Context): void {
     const bytes = ApplyFlagsRequest.encode(request).finish();
     const instance = this.instance();
-    const status = instance.call(e => e.apply_flags(instance.write(bytes))) as number;
+    const status = instance.within(ctx, () => instance.call(e => e.apply_flags(instance.write(bytes)))) as number;
     if (status === APPLY_UNKNOWN_CLIENT) {
       throw new ResolveError(ResolveProcessResponse_Error_Code.UNAUTHENTICATED, 'client secret matches no client');
     }
@@ -167,8 +186,9 @@ export class Resolver {
   }
 
   /** Asks the module to emit its buffered logs through `writeLogs`. A no-op without an instance. */
-  flushLogs(): void {
-    this.current?.call(e => e.flush_logs());
+  flushLogs(ctx: Context): void {
+    const instance = this.current;
+    instance?.within(ctx, () => instance.call(e => e.flush_logs()));
   }
 
   /** Prometheus (or OpenMetrics) text, empty if unsupported. */
@@ -221,6 +241,7 @@ type Outcome =
 class Instance {
   private readonly exports: Exports;
   private poisoned = false;
+  private context: Context | undefined;
 
   constructor(
     private readonly config: HostConfig,
@@ -249,6 +270,17 @@ class Instance {
 
   optional(name: OptionalExport): ((...args: any[]) => any) | undefined {
     return this.exports[name];
+  }
+
+  /** Runs `fn` (synchronous module calls) for the request `ctx`: deliveries it triggers go to it. */
+  within<T>(ctx: Context, fn: () => T): T {
+    const outer = this.context;
+    this.context = ctx;
+    try {
+      return fn();
+    } finally {
+      this.context = outer;
+    }
   }
 
   /** Runs a module call. A trap poisons this instance: it is dropped and never entered again. */
@@ -327,7 +359,11 @@ class Instance {
         out.set(view, offset);
         offset += view.length;
       }
-      this.config.writeLogs(out);
+      const delivery = this.config.writeLogs(out);
+      if (delivery) {
+        if (this.context) this.context.waitUntil(delivery);
+        else this.config.reportFailure(new Error('flag logs emitted outside a request; delivery not awaited'));
+      }
     } catch (error) {
       this.config.reportFailure(new Error('write_logs failed', { cause: error }));
     } finally {
