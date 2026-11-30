@@ -463,6 +463,10 @@ if [ -z "$FORCE_DEPLOY" ] && [ -n "$PREV_ETAG" ]; then
     esac
 fi
 
+# The etag tests in script.test.cjs slice this If-None-Match block and the
+# state fetch below (up to the HTTP 200 elif) out of the script by matching
+# their exact text, indentation included; reformatting these lines breaks
+# the tests.
 if [ -n "$PREV_ETAG" ]; then
     if [ -z "$FORCE_DEPLOY" ]; then
         # The etag must be sent in its quoted entity-tag form (RFC 9110): the

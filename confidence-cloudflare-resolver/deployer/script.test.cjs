@@ -992,32 +992,13 @@ echo "fetches=$(wc -l < "$STUB_DIR/fetches" | tr -d ' ')"
   }
 });
 
-// --- ETag conditional request ---
-
-// The state CDN only matches a properly quoted entity-tag; a bare value
-// always answers 200, which re-downloads and redeploys on every scheduled
-// run instead of skipping unchanged state.
-test('If-None-Match sends the etag in its quoted entity-tag form', () => {
-  const script = readFileSync(join(__dirname, 'script.sh'), 'utf8');
-  const line = script.match(/^.*EXTRA_HEADER\+=\("-H" "If-None-Match.*$/m);
-  assert.ok(line, 'If-None-Match header line not found');
-  const bashScript = [
-    'set -euo pipefail',
-    'PREV_ETAG="07fec5375bb522af40d13142861e7340"',
-    'EXTRA_HEADER=()',
-    line[0],
-    'printf \'%s\' "${EXTRA_HEADER[1]}"',
-  ].join('\n');
-  const r = spawnSync('bash', ['-c', bashScript], { encoding: 'utf8', timeout: 5000 });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout.trim(), 'If-None-Match: "07fec5375bb522af40d13142861e7340"');
-});
-
 // --- ETag conditional request, against a live server ---
 
-// The unit test above pins the header string; these run the real blocks out
-// of script.sh against a live RFC 9110 server that, like the state CDN,
-// only answers 304 to the quoted entity-tag form.
+// The state CDN only matches a properly quoted entity-tag (RFC 9110): a
+// bare value always answers 200, which re-downloads and redeploys on every
+// scheduled run instead of skipping unchanged state. The test runs the
+// real blocks out of script.sh against a live server with the same
+// behavior, asserting the skip path end to end.
 const IF_NONE_MATCH_BLOCK = (() => {
   const script = readFileSync(join(__dirname, 'script.sh'), 'utf8');
   const match = script.match(/^if \[ -n "\$PREV_ETAG" \]; then\n    if \[ -z "\$FORCE_DEPLOY" \]; then[\s\S]*?^fi$/m);
