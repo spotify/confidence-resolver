@@ -463,10 +463,7 @@ if [ -z "$FORCE_DEPLOY" ] && [ -n "$PREV_ETAG" ]; then
     esac
 fi
 
-# The etag tests in script.test.cjs slice this If-None-Match block and the
-# state fetch below (up to the HTTP 200 elif) out of the script by matching
-# their exact text, indentation included; reformatting these lines breaks
-# the tests.
+# test-slice: begin if-none-match
 if [ -n "$PREV_ETAG" ]; then
     if [ -z "$FORCE_DEPLOY" ]; then
         # The etag must be sent in its quoted entity-tag form (RFC 9110): the
@@ -479,7 +476,9 @@ if [ -n "$PREV_ETAG" ]; then
         echo "⚠️ FORCE_DEPLOY is set; ignoring existing ETag"
     fi
 fi
+# test-slice: end if-none-match
 
+# test-slice: begin state-fetch
 TMP_HEADER=$(mktemp)
 HTTP_STATUS=$(curl -sS -w "%{http_code}" -D "$TMP_HEADER" -o "$RESPONSE_FILE" ${EXTRA_HEADER[@]+"${EXTRA_HEADER[@]}"} "$CONFIDENCE_RESOLVER_STATE_URL")
 
@@ -504,6 +503,7 @@ if [ "$HTTP_STATUS" = "304" ] && [ -z "${FORCE_DEPLOY:-}" ]; then
     fi
     rm -f "$TMP_HEADER"
     exit 0
+# test-slice: end state-fetch
 elif [ "$HTTP_STATUS" = "200" ]; then
     echo "✅ Download of resolver state successful"
     # Extract etag and normalize

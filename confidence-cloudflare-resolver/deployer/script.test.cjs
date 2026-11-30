@@ -509,8 +509,7 @@ test('wrangler deploy carries the client secret via --secrets-file', () => {
 // secret (e.g. one still carrying the pre-fix plaintext var) would stay
 // broken until the next state change — the branch must verify and repair.
 test('the ETag-skip path repairs a worker missing the client secret', () => {
-  const script = readFileSync(join(__dirname, 'script.sh'), 'utf8');
-  const branch = script.match(/if \[ "\$HTTP_STATUS" = "304" \][\s\S]*?elif \[ "\$HTTP_STATUS" = "200" \]/);
+  const branch = STATE_FETCH_BLOCK.match(/if \[ "\$HTTP_STATUS" = "304" \][\s\S]*$/);
   assert.ok(branch, '304 skip branch not found');
   assert.match(branch[0], /ensure_worker_secret "CONFIDENCE_CLIENT_SECRET" "\$CONFIDENCE_CLIENT_SECRET"/,
     'skip path must repair the client secret');
@@ -999,21 +998,23 @@ echo "fetches=$(wc -l < "$STUB_DIR/fetches" | tr -d ' ')"
 // scheduled run instead of skipping unchanged state. The test runs the
 // real blocks out of script.sh against a live server with the same
 // behavior, asserting the skip path end to end.
-const IF_NONE_MATCH_BLOCK = (() => {
+//
+// The blocks are fenced in script.sh by `# test-slice: begin/end <name>`
+// marker comments; the extraction keys on those sentinels rather than the
+// code's exact text, so reformatting inside a block cannot break it. The
+// markers are load-bearing: moving code across one changes what these
+// tests run.
+const slice = (name) => {
   const script = readFileSync(join(__dirname, 'script.sh'), 'utf8');
-  const match = script.match(/^if \[ -n "\$PREV_ETAG" \]; then\n    if \[ -z "\$FORCE_DEPLOY" \]; then[\s\S]*?^fi$/m);
-  assert.ok(match, 'could not find the If-None-Match block');
-  return match[0];
-})();
+  const match = script.match(new RegExp(`^# test-slice: begin ${name}\\n([\\s\\S]*?)^# test-slice: end ${name}`, 'm'));
+  assert.ok(match, `could not find the ${name} test-slice in script.sh`);
+  return match[1];
+};
+const IF_NONE_MATCH_BLOCK = slice('if-none-match');
 
 // From the state download through the end of the 304-skip branch (the
 // 200 branch is replaced by the caller, so the slice stays testable).
-const STATE_FETCH_BLOCK = (() => {
-  const script = readFileSync(join(__dirname, 'script.sh'), 'utf8');
-  const match = script.match(/^TMP_HEADER=\$\(mktemp\)\n[\s\S]*?(?=^elif \[ "\$HTTP_STATUS" = "200" \]; then$)/m);
-  assert.ok(match, 'could not find the state fetch block');
-  return match[0];
-})();
+const STATE_FETCH_BLOCK = slice('state-fetch');
 
 test('a quoted If-None-Match gets a 304 from the server and the deployer skips', async () => {
   const http = require('node:http');
