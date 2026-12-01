@@ -48,3 +48,5 @@ htmlcov/
 
 # WASM module (built from source, not committed)
 resources/wasm/
+.install.stamp
+.build.stamp

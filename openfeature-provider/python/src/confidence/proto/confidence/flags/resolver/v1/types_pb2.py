@@ -22,22 +22,41 @@ _runtime_version.ValidateProtobufRuntimeVersion(
 _sym_db = _symbol_database.Default()
 
 
+from confidence.proto.confidence.flags.types.v1 import types_pb2 as confidence_dot_flags_dot_types_dot_v1_dot_types__pb2
+from google.api import field_behavior_pb2 as google_dot_api_dot_field__behavior__pb2
+from google.protobuf import struct_pb2 as google_dot_protobuf_dot_struct__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n(confidence/flags/resolver/v1/types.proto\x12\x1c\x63onfidence.flags.resolver.v1\"e\n\x03Sdk\x12\x31\n\x02id\x18\x01 \x01(\x0e\x32#.confidence.flags.resolver.v1.SdkIdH\x00\x12\x13\n\tcustom_id\x18\x02 \x01(\tH\x00\x12\x0f\n\x07version\x18\x03 \x01(\tB\x05\n\x03sdk*\xbf\x03\n\rResolveReason\x12\x1e\n\x1aRESOLVE_REASON_UNSPECIFIED\x10\x00\x12\x18\n\x14RESOLVE_REASON_MATCH\x10\x01\x12#\n\x1fRESOLVE_REASON_NO_SEGMENT_MATCH\x10\x02\x12)\n!RESOLVE_REASON_NO_TREATMENT_MATCH\x10\x03\x1a\x02\x08\x01\x12 \n\x1cRESOLVE_REASON_FLAG_ARCHIVED\x10\x04\x12&\n\"RESOLVE_REASON_TARGETING_KEY_ERROR\x10\x05\x12\x18\n\x14RESOLVE_REASON_ERROR\x10\x06\x12.\n*RESOLVE_REASON_UNRECOGNIZED_TARGETING_RULE\x10\x07\x12\x30\n,RESOLVE_REASON_MATERIALIZATION_NOT_SUPPORTED\x10\x08\x12 \n\x1cRESOLVE_REASON_TYPE_MISMATCH\x10\t\x12!\n\x1dRESOLVE_REASON_FLAG_NOT_FOUND\x10\n\x12\x19\n\x15RESOLVE_REASON_BUNDLE\x10\x0b*\x85\x06\n\x05SdkId\x12\x16\n\x12SDK_ID_UNSPECIFIED\x10\x00\x12\x18\n\x14SDK_ID_JAVA_PROVIDER\x10\x01\x12\x1a\n\x16SDK_ID_KOTLIN_PROVIDER\x10\x02\x12\x19\n\x15SDK_ID_SWIFT_PROVIDER\x10\x03\x12\x1a\n\x16SDK_ID_JS_WEB_PROVIDER\x10\x04\x12\x1d\n\x19SDK_ID_JS_SERVER_PROVIDER\x10\x05\x12\x1a\n\x16SDK_ID_PYTHON_PROVIDER\x10\x06\x12\x16\n\x12SDK_ID_GO_PROVIDER\x10\x07\x12\x18\n\x14SDK_ID_RUBY_PROVIDER\x10\x08\x12\x18\n\x14SDK_ID_RUST_PROVIDER\x10\t\x12\x1a\n\x16SDK_ID_JAVA_CONFIDENCE\x10\n\x12\x1c\n\x18SDK_ID_KOTLIN_CONFIDENCE\x10\x0b\x12\x1b\n\x17SDK_ID_SWIFT_CONFIDENCE\x10\x0c\x12\x18\n\x14SDK_ID_JS_CONFIDENCE\x10\r\x12\x1c\n\x18SDK_ID_PYTHON_CONFIDENCE\x10\x0e\x12\x18\n\x14SDK_ID_GO_CONFIDENCE\x10\x0f\x12\x1a\n\x16SDK_ID_RUST_CONFIDENCE\x10\x10\x12!\n\x1dSDK_ID_FLUTTER_IOS_CONFIDENCE\x10\x11\x12%\n!SDK_ID_FLUTTER_ANDROID_CONFIDENCE\x10\x12\x12\x1c\n\x18SDK_ID_DOTNET_CONFIDENCE\x10\x13\x12\x1c\n\x18SDK_ID_GO_LOCAL_PROVIDER\x10\x14\x12\x1e\n\x1aSDK_ID_JAVA_LOCAL_PROVIDER\x10\x15\x12#\n\x1fSDK_ID_JS_LOCAL_SERVER_PROVIDER\x10\x16\x12 \n\x1cSDK_ID_PYTHON_LOCAL_PROVIDER\x10\x17\x12\x1e\n\x1aSDK_ID_RUST_LOCAL_PROVIDER\x10\x18\x12\x1e\n\x1aSDK_ID_CLOUDFLARE_RESOLVER\x10\x19\x42\x9f\x01\n,com.spotify.confidence.sdk.flags.resolver.v1B\nTypesProtoP\x01Zagithub.com/spotify/confidence-resolver/openfeature-provider/go/confidence/internal/proto/resolverb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n(confidence/flags/resolver/v1/types.proto\x12\x1c\x63onfidence.flags.resolver.v1\x1a%confidence/flags/types/v1/types.proto\x1a\x1fgoogle/api/field_behavior.proto\x1a\x1cgoogle/protobuf/struct.proto\"e\n\x03Sdk\x12\x31\n\x02id\x18\x01 \x01(\x0e\x32#.confidence.flags.resolver.v1.SdkIdH\x00\x12\x13\n\tcustom_id\x18\x02 \x01(\tH\x00\x12\x0f\n\x07version\x18\x03 \x01(\tB\x05\n\x03sdk\"\x90\x02\n\x0cResolvedFlag\x12\x0c\n\x04\x66lag\x18\x01 \x01(\t\x12\x0f\n\x07variant\x18\x02 \x01(\t\x12&\n\x05value\x18\x03 \x01(\x0b\x32\x17.google.protobuf.Struct\x12K\n\x0b\x66lag_schema\x18\x04 \x01(\x0b\x32\x36.confidence.flags.types.v1.FlagSchema.StructFlagSchema\x12;\n\x06reason\x18\x05 \x01(\x0e\x32+.confidence.flags.resolver.v1.ResolveReason\x12\x14\n\x0cshould_apply\x18\x06 \x01(\x08\x12\x19\n\x11\x61ssignment_origin\x18\x07 \x01(\t\"\x85\x01\n\x14ResolveFlagsResponse\x12\x42\n\x0eresolved_flags\x18\x01 \x03(\x0b\x32*.confidence.flags.resolver.v1.ResolvedFlag\x12\x15\n\rresolve_token\x18\x02 \x01(\x0c\x12\x12\n\nresolve_id\x18\x03 \x01(\t\"\xc8\x01\n\x13ResolveFlagsRequest\x12\x12\n\x05\x66lags\x18\x01 \x03(\tB\x03\xe0\x41\x01\x12\x38\n\x12\x65valuation_context\x18\x02 \x01(\x0b\x32\x17.google.protobuf.StructB\x03\xe0\x41\x01\x12\x1a\n\rclient_secret\x18\x03 \x01(\tB\x03\xe0\x41\x02\x12\x12\n\x05\x61pply\x18\x04 \x01(\x08\x42\x03\xe0\x41\x02\x12\x33\n\x03sdk\x18\x05 \x01(\x0b\x32!.confidence.flags.resolver.v1.SdkB\x03\xe0\x41\x01*\xbf\x03\n\rResolveReason\x12\x1e\n\x1aRESOLVE_REASON_UNSPECIFIED\x10\x00\x12\x18\n\x14RESOLVE_REASON_MATCH\x10\x01\x12#\n\x1fRESOLVE_REASON_NO_SEGMENT_MATCH\x10\x02\x12)\n!RESOLVE_REASON_NO_TREATMENT_MATCH\x10\x03\x1a\x02\x08\x01\x12 \n\x1cRESOLVE_REASON_FLAG_ARCHIVED\x10\x04\x12&\n\"RESOLVE_REASON_TARGETING_KEY_ERROR\x10\x05\x12\x18\n\x14RESOLVE_REASON_ERROR\x10\x06\x12.\n*RESOLVE_REASON_UNRECOGNIZED_TARGETING_RULE\x10\x07\x12\x30\n,RESOLVE_REASON_MATERIALIZATION_NOT_SUPPORTED\x10\x08\x12 \n\x1cRESOLVE_REASON_TYPE_MISMATCH\x10\t\x12!\n\x1dRESOLVE_REASON_FLAG_NOT_FOUND\x10\n\x12\x19\n\x15RESOLVE_REASON_BUNDLE\x10\x0b*\xbb\x06\n\x05SdkId\x12\x16\n\x12SDK_ID_UNSPECIFIED\x10\x00\x12\x18\n\x14SDK_ID_JAVA_PROVIDER\x10\x01\x12\x1a\n\x16SDK_ID_KOTLIN_PROVIDER\x10\x02\x12\x19\n\x15SDK_ID_SWIFT_PROVIDER\x10\x03\x12\x1a\n\x16SDK_ID_JS_WEB_PROVIDER\x10\x04\x12\x1d\n\x19SDK_ID_JS_SERVER_PROVIDER\x10\x05\x12\x1a\n\x16SDK_ID_PYTHON_PROVIDER\x10\x06\x12\x16\n\x12SDK_ID_GO_PROVIDER\x10\x07\x12\x18\n\x14SDK_ID_RUBY_PROVIDER\x10\x08\x12\x18\n\x14SDK_ID_RUST_PROVIDER\x10\t\x12\x1a\n\x16SDK_ID_JAVA_CONFIDENCE\x10\n\x12\x1c\n\x18SDK_ID_KOTLIN_CONFIDENCE\x10\x0b\x12\x1b\n\x17SDK_ID_SWIFT_CONFIDENCE\x10\x0c\x12\x18\n\x14SDK_ID_JS_CONFIDENCE\x10\r\x12\x1c\n\x18SDK_ID_PYTHON_CONFIDENCE\x10\x0e\x12\x18\n\x14SDK_ID_GO_CONFIDENCE\x10\x0f\x12\x1a\n\x16SDK_ID_RUST_CONFIDENCE\x10\x10\x12!\n\x1dSDK_ID_FLUTTER_IOS_CONFIDENCE\x10\x11\x12%\n!SDK_ID_FLUTTER_ANDROID_CONFIDENCE\x10\x12\x12\x1c\n\x18SDK_ID_DOTNET_CONFIDENCE\x10\x13\x12\x1c\n\x18SDK_ID_GO_LOCAL_PROVIDER\x10\x14\x12\x1e\n\x1aSDK_ID_JAVA_LOCAL_PROVIDER\x10\x15\x12#\n\x1fSDK_ID_JS_LOCAL_SERVER_PROVIDER\x10\x16\x12 \n\x1cSDK_ID_PYTHON_LOCAL_PROVIDER\x10\x17\x12\x1e\n\x1aSDK_ID_RUST_LOCAL_PROVIDER\x10\x18\x12\x1e\n\x1aSDK_ID_CLOUDFLARE_RESOLVER\x10\x19\x12\x17\n\x13SDK_ID_PHP_PROVIDER\x10\x1a\x12\x1b\n\x17SDK_ID_UNITY_CONFIDENCE\x10\x1b\x42\x43\n(com.spotify.confidence.flags.resolver.v1B\x15StateToWasmTypesProtoP\x01\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'confidence.flags.resolver.v1.types_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
-  _globals['DESCRIPTOR']._serialized_options = b'\n,com.spotify.confidence.sdk.flags.resolver.v1B\nTypesProtoP\001Zagithub.com/spotify/confidence-resolver/openfeature-provider/go/confidence/internal/proto/resolver'
+  _globals['DESCRIPTOR']._serialized_options = b'\n(com.spotify.confidence.flags.resolver.v1B\025StateToWasmTypesProtoP\001'
   _globals['_RESOLVEREASON'].values_by_name["RESOLVE_REASON_NO_TREATMENT_MATCH"]._loaded_options = None
   _globals['_RESOLVEREASON'].values_by_name["RESOLVE_REASON_NO_TREATMENT_MATCH"]._serialized_options = b'\010\001'
-  _globals['_RESOLVEREASON']._serialized_start=178
-  _globals['_RESOLVEREASON']._serialized_end=625
-  _globals['_SDKID']._serialized_start=628
-  _globals['_SDKID']._serialized_end=1401
-  _globals['_SDK']._serialized_start=74
-  _globals['_SDK']._serialized_end=175
+  _globals['_RESOLVEFLAGSREQUEST'].fields_by_name['flags']._loaded_options = None
+  _globals['_RESOLVEFLAGSREQUEST'].fields_by_name['flags']._serialized_options = b'\340A\001'
+  _globals['_RESOLVEFLAGSREQUEST'].fields_by_name['evaluation_context']._loaded_options = None
+  _globals['_RESOLVEFLAGSREQUEST'].fields_by_name['evaluation_context']._serialized_options = b'\340A\001'
+  _globals['_RESOLVEFLAGSREQUEST'].fields_by_name['client_secret']._loaded_options = None
+  _globals['_RESOLVEFLAGSREQUEST'].fields_by_name['client_secret']._serialized_options = b'\340A\002'
+  _globals['_RESOLVEFLAGSREQUEST'].fields_by_name['apply']._loaded_options = None
+  _globals['_RESOLVEFLAGSREQUEST'].fields_by_name['apply']._serialized_options = b'\340A\002'
+  _globals['_RESOLVEFLAGSREQUEST'].fields_by_name['sdk']._loaded_options = None
+  _globals['_RESOLVEFLAGSREQUEST'].fields_by_name['sdk']._serialized_options = b'\340A\001'
+  _globals['_RESOLVEREASON']._serialized_start=894
+  _globals['_RESOLVEREASON']._serialized_end=1341
+  _globals['_SDKID']._serialized_start=1344
+  _globals['_SDKID']._serialized_end=2171
+  _globals['_SDK']._serialized_start=176
+  _globals['_SDK']._serialized_end=277
+  _globals['_RESOLVEDFLAG']._serialized_start=280
+  _globals['_RESOLVEDFLAG']._serialized_end=552
+  _globals['_RESOLVEFLAGSRESPONSE']._serialized_start=555
+  _globals['_RESOLVEFLAGSRESPONSE']._serialized_end=688
+  _globals['_RESOLVEFLAGSREQUEST']._serialized_start=691
+  _globals['_RESOLVEFLAGSREQUEST']._serialized_end=891
 # @@protoc_insertion_point(module_scope)
