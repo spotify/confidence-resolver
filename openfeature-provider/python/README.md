@@ -103,8 +103,9 @@ provider = ConfidenceProvider(
 ## Error Handling
 
 Evaluations never raise: on failure they return your default value with an OpenFeature error
-code (`PROVIDER_NOT_READY` before the first module is loaded, `FLAG_NOT_FOUND`, `TYPE_MISMATCH`,
-`INVALID_CONTEXT`, `GENERAL`).
+code (`PROVIDER_NOT_READY` before the first module is loaded, `PROVIDER_FATAL` after shutdown,
+`FLAG_NOT_FOUND`, `TYPE_MISMATCH`, `INVALID_CONTEXT`, `GENERAL`). A default of the wrong type for the
+evaluation method is a `TYPE_MISMATCH`.
 
 ### Initialization at startup
 

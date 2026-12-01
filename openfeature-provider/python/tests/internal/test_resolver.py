@@ -246,6 +246,24 @@ def test_interrupt_during_read_discards_once(make, flag_request):
     assert r.discards == 1 and not r.poisoned
 
 
+def test_interrupt_after_suspension_is_known_discards_once(make, flag_request):
+    r = make()
+    real_free, raised = r._free, []
+
+    def free(slice_):
+        if not raised:
+            raised.append(1)
+            raise KeyboardInterrupt
+        real_free(slice_)
+
+    r._free = (
+        free  # the first free is the suspended envelope, after its process id is known
+    )
+    with pytest.raises(KeyboardInterrupt):
+        r.evaluate(flag_request("u1", "flags/sticky"), [STICKY_EVAL], no_records)
+    assert r.discards == 1 and not r.poisoned
+
+
 def test_resume_alloc_failure_discards_once(make, flag_request):
     r = make(max_memory_bytes=2 << 20)
     req = flag_request("u1", "flags/sticky")

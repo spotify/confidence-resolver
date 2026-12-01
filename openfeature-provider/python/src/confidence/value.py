@@ -104,19 +104,32 @@ def encode_default(
         except InvalidContextError as e:
             raise TypeMismatchError(f"default value: {e}") from None
     schema = types_pb2.FlagSchema()
-    if kind is Kind.BOOLEAN:
+    # bool is a subclass of int, so it must be excluded from the numeric kinds.
+    if kind is Kind.BOOLEAN and isinstance(default, bool):
         schema.bool_schema.SetInParent()
-        return struct_pb2.Value(bool_value=bool(default)), schema
-    if kind is Kind.STRING:
+        return struct_pb2.Value(bool_value=default), schema
+    if kind is Kind.STRING and isinstance(default, str):
         schema.string_schema.SetInParent()
-        return struct_pb2.Value(string_value=str(default)), schema
-    if kind is Kind.INTEGER:
-        schema.int_schema.SetInParent()
-        if not _INT64_MIN <= int(default) <= _INT64_MAX:
+        return struct_pb2.Value(string_value=default), schema
+    if (
+        kind is Kind.INTEGER
+        and isinstance(default, int)
+        and not isinstance(default, bool)
+    ):
+        if not _INT64_MIN <= default <= _INT64_MAX:
             raise TypeMismatchError("default value does not fit in 64 bits")
+        schema.int_schema.SetInParent()
         return struct_pb2.Value(number_value=float(default)), schema
-    schema.double_schema.SetInParent()
-    return struct_pb2.Value(number_value=float(default)), schema
+    if (
+        kind is Kind.FLOAT
+        and isinstance(default, (int, float))
+        and not isinstance(default, bool)
+    ):
+        if not math.isfinite(default):
+            raise TypeMismatchError("default value is not finite")
+        schema.double_schema.SetInParent()
+        return struct_pb2.Value(number_value=float(default)), schema
+    raise TypeMismatchError(f"default value is not a {kind.value}")
 
 
 def decode(value: struct_pb2.Value, kind: Kind, default: Any) -> Any:

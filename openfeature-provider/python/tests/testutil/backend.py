@@ -34,6 +34,8 @@ class Backend:
         self._batches: list[Batch] = []
         self._ingest_statuses: list[int] = []
         self.registrations = 0
+        # When set, CDN requests wait on it (up to 10 s) before answering.
+        self.cdn_gate: threading.Event | None = None
         self.client = httpx.Client(transport=httpx.MockTransport(self._handle))
 
     @property
@@ -89,6 +91,9 @@ class Backend:
                 self._batches.append(Batch(token, request.content))
             return httpx.Response(200)
         if host == "cdn.test" and path.startswith("/modules/"):
+            gate = self.cdn_gate
+            if gate is not None:
+                gate.wait(10)
             with self._lock:
                 inm = request.headers.get("If-None-Match", "")
                 self._if_none_match.append(inm)

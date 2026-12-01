@@ -65,6 +65,11 @@ _MODULE_ERRORS = {
 }
 
 
+def _positive(value: float, default: float) -> float:
+    """Zero and negative durations and sizes select the default, as in the Go provider."""
+    return value if value > 0 else default
+
+
 class ConfidenceProvider(AbstractProvider):
     """OpenFeature provider that resolves flags locally in a state-to-wasm flag module.
 
@@ -94,7 +99,7 @@ class ConfidenceProvider(AbstractProvider):
                 "not both"
             )
         self._secret = client_secret
-        self._init_timeout = cfg.initialization_timeout
+        self._init_timeout = _positive(cfg.initialization_timeout, 30.0)
         self._logger = cfg.logger or logging.getLogger("confidence")
         self._owns_http_client = cfg.http_client is None
         self._http = cfg.http_client or httpx.Client()
@@ -123,9 +128,9 @@ class ConfidenceProvider(AbstractProvider):
                 cdn_url=cfg._cdn_url,
                 register_url=cfg._register_url,
                 ingest_url=cfg._ingest_url,
-                max_memory_bytes=cfg.max_memory_bytes,
+                max_memory_bytes=int(_positive(cfg.max_memory_bytes, 64 << 20)),
                 exposure_mode=cfg.exposure_mode,
-                poll_interval=cfg.state_poll_interval,
+                poll_interval=_positive(cfg.state_poll_interval, 10.0),
                 flush_interval=cfg._flush_interval or 30.0,
                 retry_interval=cfg._retry_interval or 1.0,
                 logger=self._logger,
@@ -158,16 +163,21 @@ class ConfidenceProvider(AbstractProvider):
             if self._shut_down:
                 return
             self._shut_down = True
+        closed_in_time = True
         try:
             self._engine.close(_CLOSE_TIMEOUT)
         except TimeoutError as e:
+            closed_in_time = False
             self._logger.warning("provider shutdown: %s", e)
         self._writer.shutdown(wait=False)
         concurrent.futures.wait(list(self._pending_writes), _WRITE_DRAIN_TIMEOUT)
-        if self._owned_store is not None:
-            self._owned_store.close()
-        if self._owns_http_client:
-            self._http.close()
+        # After a timeout the engine finishes closing in the background and still needs the
+        # client to ship the last logs, so leave it to be garbage collected.
+        if closed_in_time:
+            if self._owned_store is not None:
+                self._owned_store.close()
+            if self._owns_http_client:
+                self._http.close()
 
     def _on_ready(self) -> None:
         self.emit_provider_ready(ProviderEventDetails(message="flag state loaded"))
@@ -338,7 +348,7 @@ class ConfidenceProvider(AbstractProvider):
             ),
             client_secret=self._secret,
             sdk=resolver_pb.Sdk(
-                id=resolver_pb.SDK_ID_PYTHON_PROVIDER, version=__version__
+                id=resolver_pb.SDK_ID_PYTHON_LOCAL_PROVIDER, version=__version__
             ),
         )
 

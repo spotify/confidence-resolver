@@ -128,3 +128,23 @@ def test_decode_object_recurses_with_every_kind():
     v = struct_pb2.Value()
     v.struct_value.update({"a": {"b": [1, "x", True, None]}, "c": 2.5})
     assert decode(v, Kind.OBJECT, {}) == {"a": {"b": [1.0, "x", True, None]}, "c": 2.5}
+
+
+@pytest.mark.parametrize(
+    "kind,default",
+    [
+        (Kind.BOOLEAN, "false"),
+        (Kind.BOOLEAN, None),
+        (Kind.STRING, 1),
+        (Kind.INTEGER, "abc"),
+        (Kind.INTEGER, True),
+        (Kind.INTEGER, 1.5),
+        (Kind.FLOAT, None),
+        (Kind.FLOAT, math.nan),
+        (Kind.FLOAT, math.inf),
+        (Kind.FLOAT, False),
+    ],
+)
+def test_default_of_the_wrong_type_is_a_type_mismatch(kind, default):
+    with pytest.raises(TypeMismatchError):
+        encode_default(default, kind)

@@ -304,3 +304,39 @@ def test_public_api_is_exactly_the_documented_surface():
             "VariantWriteOp",
         ]
     )
+
+
+def test_non_positive_options_select_defaults(backend):
+    p = make_provider(
+        backend, state_poll_interval=0, initialization_timeout=-1, max_memory_bytes=0
+    )
+    assert p._init_timeout == 30.0
+    p.initialize(
+        EvaluationContext()
+    )  # a zero poll interval would spin, a zero cap would fail
+    assert p.resolve_boolean_details("plain.enabled", False, USER).value is True
+    p.shutdown()
+
+
+def test_wrong_typed_default_returns_type_mismatch_without_raising(provider):
+    d = provider.resolve_integer_details("plain.count", "abc", USER)  # type: ignore[arg-type]
+    assert (d.value, d.error_code) == ("abc", ErrorCode.TYPE_MISMATCH)
+
+
+async def test_async_evaluation_runs_off_the_event_loop_thread(provider):
+    import asyncio
+
+    loop_thread = threading.get_ident()
+    seen = []
+    real = provider.resolve_boolean_details
+
+    def spy(*args):
+        seen.append(threading.get_ident())
+        return real(*args)
+
+    provider.resolve_boolean_details = spy  # type: ignore[method-assign]
+    await asyncio.gather(
+        provider.resolve_boolean_details_async("plain.enabled", False, USER),
+        asyncio.sleep(0),
+    )
+    assert seen and seen[0] != loop_thread

@@ -263,31 +263,32 @@ class Resolver:
     ) -> Result:
         started = time.perf_counter_ns()
         req = request.SerializeToString()
-        with self._entered():
-            env = self._call_slice(self._start, self._write(req))
-            out = self._finish(env, evals, want_response, started)
-        if out.suspension_id is None:
-            return out
-
-        # From here this call owns the suspended process: every path that doesn't resume it
-        # discards it, exactly once, or its context stays allocated in module memory.
-        pid = out.suspension_id
+        # From the moment the module reports a suspension, this call owns the process: every
+        # path that doesn't resume it discards it, exactly once, or its context stays allocated
+        # in module memory. ``owned`` is set by _finish as soon as the process id is known, so
+        # an exception anywhere after that is covered by the finally below.
+        owned: list[int] = []
         resumed = False
         try:
+            with self._entered():
+                env = self._call_slice(self._start, self._write(req))
+                out = self._finish(env, evals, want_response, started, owned)
+            if out.suspension_id is None:
+                return out
             records = list(read(out.reads))
             mat = wasm_pb.Materialization(records=records).SerializeToString()
             with self._entered():
                 arg = self._write(mat)
                 resumed = True
-                env = self._call_slice(self._resume, pid, arg)
-                out = self._finish(env, evals, want_response, started)
+                env = self._call_slice(self._resume, owned[0], arg)
+                out = self._finish(env, evals, want_response, started, owned)
                 if out.suspension_id is not None:
                     self._discard_locked(out.suspension_id)
                     raise HostError("resolve suspended after resume")
+            return out
         finally:
-            if not resumed:
-                self._discard(pid)
-        return out
+            if owned and not resumed:
+                self._discard(owned[0])
 
     def _finish(
         self,
@@ -295,6 +296,7 @@ class Resolver:
         evals: Sequence[wasm_pb.EvaluateRequest],
         want_response: bool,
         started: int,
+        owned: list[int],
     ) -> _Outcome:
         """Decodes the process envelope at ``env`` and frees it. If resolved, reports latency
         and evaluates in place against the envelope."""
@@ -303,6 +305,8 @@ class Resolver:
             if e.error is not None:
                 raise e.error
             if e.suspended is not None:
+                if not owned:
+                    owned.append(e.suspended.process_id)
                 return _Outcome(
                     suspension_id=e.suspended.process_id, reads=e.suspended.reads
                 )

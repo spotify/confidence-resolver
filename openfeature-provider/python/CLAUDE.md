@@ -68,3 +68,10 @@ switch is local to `_internal/host` and the profile constant in `_internal/engin
 - A typo'd host resolves, so default hosts are constants and the overrides are private
   `ProviderConfig` fields used only by tests. Never log the client secret, encryption key, log token
   or module bytes (the module embeds the secret).
+- **Poisoned generations are drained, not abandoned.** Go abandons them because a reader may be stuck
+  on a lock the aborted call holds. Here the lock is released when a call fails, so the engine waits
+  for in-flight evaluations and then drops the Store without calling into it.
+- **Generated protos register `confidence.flags.*` in protobuf's default descriptor pool.** Another
+  package that registers the same file names fails at import with a duplicate-file-name `TypeError`
+  (the Go provider panics the same way). The only one known is the superseded 0.15 of this same
+  distribution, which pip never co-installs with 0.16.

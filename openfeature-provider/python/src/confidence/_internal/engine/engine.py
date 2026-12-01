@@ -227,15 +227,18 @@ class Engine:
             g, self._current = self._current, None
         self._stop.set()
         self._start_done.set()
-        for t in self._loops:
-            t.join(remaining())
+        # Retire first: a poll stuck in a slow fetch must not eat the deadline the final flush
+        # needs. The loops can't publish anymore, because _closed is set.
         if g is not None:
             self._retire(g)
         if not self._wait_retired(remaining()):
             self._thread(self._finish_close, "confidence-close", timeout)
             raise TimeoutError("closing: evaluations still in flight")
         # The shipper outlives every generation: retiring ones flush their logs into it.
-        if not self._shipper.close(remaining()):
+        delivered = self._shipper.close(remaining())
+        for t in self._loops:  # best effort: a poll in a slow fetch is a daemon thread
+            t.join(remaining())
+        if not delivered:
             raise TimeoutError("closing: flag logs not delivered before the deadline")
 
     def _finish_close(self, timeout: float) -> None:

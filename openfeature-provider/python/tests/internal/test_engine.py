@@ -382,3 +382,20 @@ def test_no_secrets_in_logs_or_errors(backend, make, basic_st_wasm, caplog):
     text = caplog.text + str(timeout.value) + repr(e._cfg)
     for s in (SECRET, "secret-log-token", bytes(range(32)).hex(), backend.hex_key):
         assert s not in text
+
+
+def test_close_with_a_slow_poll_still_flushes_logs(
+    backend, make, basic_st_wasm, flag_request
+):
+    backend.publish(basic_st_wasm, "tok-1", '"v1"')
+    e = make()
+    e.start(1)
+    evaluate(e, flag_request, "u")
+    gate = threading.Event()
+    backend.cdn_gate = gate  # the next poll hangs inside its fetch
+    time.sleep(0.1)
+    try:
+        e.close(timeout=1)  # no "in flight" error: nothing was in flight
+    finally:
+        gate.set()
+    assert [b.token for b in backend.batches()] == ["tok-1"]
