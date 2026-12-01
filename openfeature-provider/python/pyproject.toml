@@ -88,7 +88,7 @@ module = ["confidence.proto.*"]
 ignore_errors = true
 
 [[tool.mypy.overrides]]
-module = ["confidence.provider", "confidence.materialization", "confidence.remote_materialization_store", "confidence._internal.*"]
+module = ["confidence.provider", "confidence.value", "confidence.materialization", "confidence.remote_materialization_store", "confidence._internal.*"]
 # These modules use generated protobuf code which has incomplete type stubs
 disable_error_code = ["attr-defined", "name-defined", "union-attr", "operator", "override", "no-untyped-call"]
 
