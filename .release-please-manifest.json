@@ -1,4 +1,5 @@
 {
   "openfeature-provider/go": "0.30.0-rc2",
-  "openfeature-provider/java": "0.24.0-rc2"
+  "openfeature-provider/java": "0.24.0-rc2",
+  "openfeature-provider/python": "0.16.0-rc0"
 }

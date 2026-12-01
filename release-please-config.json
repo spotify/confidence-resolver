@@ -27,6 +27,15 @@
         "README.md",
         "src/main/java/com/spotify/confidence/sdk/Version.java"
       ]
+    },
+    "openfeature-provider/python": {
+      "release-type": "python",
+      "component": "openfeature-provider-python",
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [
+        "pyproject.toml",
+        "src/confidence/version.py"
+      ]
     }
   }
 }
