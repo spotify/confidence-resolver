@@ -70,6 +70,7 @@ Exit status: 0 for `deployed`, `unchanged` or `built`; 1 on any error.
 | `MATERIALIZATION_TTL_SECONDS` | Expiry of sticky assignments in KV; default none |
 | `FORCE_APPLY` | Default `true`: every resolve is applied. `false` honours the SDK's `apply` ([deferred apply](#deferred-apply)) |
 | `RESOLVE_TOKEN_ENCRYPTION_KEY` | AES-128 key, base64, for resolve tokens. Generated on the first deploy if unset, and kept as a Worker secret |
+| `WORKERS_DEV` | Default `true`: the Worker keeps its workers.dev URL, which the deployer skips and verifies through, also when you add routes. `false` turns the URL off; every run then deploys, unverified |
 | `FORCE_DEPLOY` | Any value: deploy even when the module is unchanged |
 | `NO_DEPLOY` | Any value: write `build/deploy.wrangler.toml` and `build/module.wasm` without deploying. Without `CLOUDFLARE_API_TOKEN` it makes no Cloudflare API calls |
 | `WRANGLER_CONFIG_APPEND_FILE` | TOML appended to the generated wrangler config; see [below](#extending-the-wrangler-configuration) |
@@ -102,7 +103,8 @@ docker run --rm \
 ```
 
 The file is appended after the generated `[vars]`, so its first non-comment line must be a table
-header such as `[[routes]]` or `[observability.logs]`.
+header such as `[[routes]]` or `[observability.logs]`. Adding routes keeps the workers.dev URL on
+(see `WORKERS_DEV`).
 
 ## Calling the resolver
 

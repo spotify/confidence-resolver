@@ -17,6 +17,8 @@ export interface Config {
   resolveTokenEncryptionKey?: string;
   forceDeploy: boolean;
   noDeploy: boolean;
+  /** WORKERS_DEV, default true: the deployer skips and verifies through the workers.dev URL. */
+  workersDev: boolean;
   wranglerConfigAppendFile?: string;
   wranglerDeployTag?: string;
   wranglerDeployMessage?: string;
@@ -62,6 +64,8 @@ export function readConfig(env: Record<string, string | undefined>, warn: (messa
     throw new ConfigError('MATERIALIZATION_TTL_SECONDS must be a positive integer');
   }
   const noDeploy = get('NO_DEPLOY') !== undefined;
+  const workersDev = get('WORKERS_DEV')?.toLowerCase() ?? 'true';
+  if (workersDev !== 'true' && workersDev !== 'false') throw new ConfigError('WORKERS_DEV must be true or false');
   return {
     cloudflareApiToken: noDeploy ? get('CLOUDFLARE_API_TOKEN') : required('CLOUDFLARE_API_TOKEN'),
     cloudflareAccountId: get('CLOUDFLARE_ACCOUNT_ID'),
@@ -79,6 +83,7 @@ export function readConfig(env: Record<string, string | undefined>, warn: (messa
     resolveTokenEncryptionKey: get('RESOLVE_TOKEN_ENCRYPTION_KEY'),
     forceDeploy: get('FORCE_DEPLOY') !== undefined,
     noDeploy,
+    workersDev: workersDev === 'true',
     wranglerConfigAppendFile: get('WRANGLER_CONFIG_APPEND_FILE'),
     wranglerDeployTag: get('WRANGLER_DEPLOY_TAG'),
     wranglerDeployMessage: get('WRANGLER_DEPLOY_MESSAGE'),

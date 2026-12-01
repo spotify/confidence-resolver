@@ -130,8 +130,13 @@ describe('app', () => {
 
   it('answers the etag with 500 when the module fails to warm', async () => {
     const { call, failures } = await newApp({ failWarm: true });
-    expect((await call('GET', '/v1/state:etag')).status).toBe(500);
+    const res = await call('GET', '/v1/state:etag');
+    expect(res.status).toBe(500);
+    const body = await res.text();
+    expect(body).toMatch(/^internal error \[[0-9a-f]{8}\]$/);
+    expect(body).not.toContain('trapped');
     expect(failures).toHaveLength(1);
+    expect(String(failures[0])).toContain(`${body}: module trapped`);
   });
 
   it('accepts telemetry uploads and 404s anything else', async () => {

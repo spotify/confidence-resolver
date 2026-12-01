@@ -47,9 +47,7 @@ export async function deploy(deps: Deps): Promise<Outcome> {
   const account = await resolveAccount(deps);
   await checkPermissions(deps, account);
 
-  const subdomain = await cf.subdomain(account);
-  const url = subdomain ? `https://${config.workerName}.${subdomain}.workers.dev` : undefined;
-  if (!url) deps.warn('The account has no workers.dev subdomain: the deploy can be neither skipped nor verified');
+  const url = await workersDevUrl(deps, account);
   const current = url ? await state(deps, url) : undefined;
 
   const module = await deps.fetchModule();
@@ -142,6 +140,7 @@ async function writeBuild(
       accountId,
       main: paths.main,
       kvNamespaceId,
+      workersDev: config.workersDev,
       vars: {
         RESOLVER_STATE_ETAG: module.etag,
         DEPLOYER_VERSION: config.deployerVersion,
@@ -177,6 +176,18 @@ async function checkPermissions({ config, cloudflare }: Deps, account: string): 
       `CLOUDFLARE_API_TOKEN lacks ${missing.join(' and ')} on account ${account} (a token for another account fails this way too)`,
     );
   }
+}
+
+/** The Worker's workers.dev URL, which skipping and verifying need; undefined (with a warning) without one. */
+async function workersDevUrl(deps: Deps, account: string): Promise<string | undefined> {
+  if (!deps.config.workersDev) {
+    deps.warn('WORKERS_DEV is false: the deploy can be neither skipped nor verified');
+    return undefined;
+  }
+  const subdomain = await deps.cloudflare.subdomain(account);
+  if (subdomain) return `https://${deps.config.workerName}.${subdomain}.workers.dev`;
+  deps.warn('The account has no workers.dev subdomain: the deploy can be neither skipped nor verified');
+  return undefined;
 }
 
 async function state(deps: Deps, url: string): Promise<State | undefined> {

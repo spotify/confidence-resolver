@@ -157,6 +157,14 @@ describe('deploy', () => {
     expect(events).toContain('warn Deployed without verification: no workers.dev URL to check');
   });
 
+  it('deploys unverified, without checking the workers.dev URL, with WORKERS_DEV=false', async () => {
+    const { deps, events } = setup({ before: { etag: '"new"', version: '2.0.0' } }, { WORKERS_DEV: 'false' });
+    expect(await deploy(deps)).toBe('deployed');
+    expect(events).toContain('warn WORKERS_DEV is false: the deploy can be neither skipped nor verified');
+    expect(events).toContain('warn Deployed without verification: no workers.dev URL to check');
+    expect(events.filter(e => e.startsWith('wrangler'))).toEqual(['wrangler deploy']);
+  });
+
   it('requires one account, or CLOUDFLARE_ACCOUNT_ID', async () => {
     const two = [
       { id: 'a1', name: 'One' },

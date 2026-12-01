@@ -113,8 +113,11 @@ function failure(config: AppConfig, error: unknown): Response {
     const status = error.code === ResolveProcessResponse_Error_Code.UNAUTHENTICATED ? 401 : 400;
     return new Response(error.message, { status });
   }
-  config.reportFailure(error);
-  return new Response(error instanceof Error ? error.message : String(error), { status: 500 });
+  // Anything else is internal: the caller gets an id to match against the logged error, not its text.
+  const id = crypto.randomUUID().slice(0, 8);
+  const message = error instanceof Error ? error.message : String(error);
+  config.reportFailure(new Error(`internal error [${id}]: ${message}`, { cause: error }));
+  return new Response(`internal error [${id}]`, { status: 500 });
 }
 
 function withCors(response: Response, allowedOrigin: string): Response {

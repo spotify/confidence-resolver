@@ -16,6 +16,8 @@ export interface WorkerConfig {
   /** Path to worker/index.ts, relative to the config file. */
   main: string;
   kvNamespaceId?: string;
+  /** Written explicitly: wrangler turns workers.dev off when it is unset and routes exist. */
+  workersDev: boolean;
   vars: Record<string, string | undefined>;
   /** TOML appended verbatim (WRANGLER_CONFIG_APPEND_FILE); must start with a table header. */
   append?: string;
@@ -27,6 +29,7 @@ export function renderConfig(c: WorkerConfig): string {
     `main = ${str(c.main)}`,
     ...(c.accountId ? [`account_id = ${str(c.accountId)}`] : []),
     `compatibility_date = ${str(COMPATIBILITY_DATE)}`,
+    `workers_dev = ${c.workersDev}`,
     '',
     '[observability]',
     'enabled = true',
