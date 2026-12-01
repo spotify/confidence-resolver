@@ -4,7 +4,8 @@ Resolver states, and the state-to-wasm modules compiled from them, shared by eve
 
 - `states/*.json`: purpose-built `ResolverState`s (proto3 JSON).
 - `modules/*.wasm`: modules compiled from the state of the same name. They are committed, so the tests
-  need no compiler.
+  need no compiler. `<state>.wasm` is the threaded variant (`OPENFEATURE_MT_1`); `<state>-st.wasm` is the
+  single-threaded variant (`OPENFEATURE_ST_1`), for hosts without shared memory (the Python provider).
 
 | State | Covers |
 |-------|--------|
@@ -14,7 +15,7 @@ Resolver states, and the state-to-wasm modules compiled from them, shared by eve
 
 The modules are compiled with the state-to-wasm compiler (not yet public) using these options:
 
-- `--threads`: the shared-memory (threaded) variant
+- `--threads`: the shared-memory (threaded) variant; omitted for `-st` modules
 - `-E`: export `evaluate`
 
 With [JBang](https://www.jbang.dev/) and access to the compiler artifact, from the repository root
@@ -24,10 +25,13 @@ With [JBang](https://www.jbang.dev/) and access to the compiler artifact, from t
 jbang com.spotify.confidence:state-to-wasm-compiler:<version> \
   openfeature-provider/testdata/states/basic.json --threads -E \
   -o openfeature-provider/testdata/modules/basic.wasm
+jbang com.spotify.confidence:state-to-wasm-compiler:<version> \
+  openfeature-provider/testdata/states/basic.json -E \
+  -o openfeature-provider/testdata/modules/basic-st.wasm
 ```
 
 Rebuild a module whenever its state changes, and commit both files together. Record the compiler
 revision here. (A module's `confidence.metadata` section carries the compiler Git SHA only for builds
 from a clean checkout.)
 
-Current modules: state-to-wasm `107bbc98`.
+Current modules: `basic.wasm` state-to-wasm `107bbc98`; `basic-st.wasm` compiler release 1.0.82.
