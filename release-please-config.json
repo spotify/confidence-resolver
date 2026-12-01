@@ -27,6 +27,11 @@
         "README.md",
         "src/main/java/com/spotify/confidence/sdk/Version.java"
       ]
+    },
+    "confidence-cloudflare-resolver": {
+      "release-type": "node",
+      "changelog-path": "CHANGELOG.md",
+      "component": "confidence-cloudflare-resolver"
     }
   }
 }

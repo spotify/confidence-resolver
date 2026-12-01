@@ -25,7 +25,7 @@ run by the provider in a wasm runtime. The resolver itself lives in state-to-was
 ## Build & Run
 
 ```bash
-make           # lint + test + build every provider in the root Makefile's PROVIDERS
+make           # lint + test + build every component in the root Makefile's COMPONENTS
 docker build . # the same in Docker; this is CI
 ```
 

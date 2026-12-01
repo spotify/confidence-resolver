@@ -30,8 +30,12 @@ docker run --rm \
     -e CLOUDFLARE_API_TOKEN='your-cloudflare-api-token' \
     -e CONFIDENCE_CLIENT_SECRET='your-confidence-client-secret' \
     -e CONFIDENCE_CLIENT_ENCRYPTION_KEY='your-confidence-client-encryption-key' \
-    ghcr.io/spotify/confidence-cloudflare-deployer:latest
+    ghcr.io/spotify/confidence-cloudflare-deployer:confidence-cloudflare-resolver-v<version>
 ```
+
+Images are tagged with their release tag, e.g. `confidence-cloudflare-resolver-v0.20.0-rc1`.
+Release candidates from `next` are never tagged `latest`, which still points to the previous
+deployer's last release.
 
 Each run:
 
@@ -94,7 +98,7 @@ docker run --rm \
     -v "$PWD/wrangler-extra.toml:/config/wrangler-extra.toml:ro" \
     -e WRANGLER_CONFIG_APPEND_FILE=/config/wrangler-extra.toml \
     -e CLOUDFLARE_API_TOKEN=... -e CONFIDENCE_CLIENT_SECRET=... -e CONFIDENCE_CLIENT_ENCRYPTION_KEY=... \
-    ghcr.io/spotify/confidence-cloudflare-deployer:latest
+    ghcr.io/spotify/confidence-cloudflare-deployer:confidence-cloudflare-resolver-v<version>
 ```
 
 The file is appended after the generated `[vars]`, so its first non-comment line must be a table

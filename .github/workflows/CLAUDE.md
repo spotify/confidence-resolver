@@ -28,6 +28,13 @@ run in the **`deployment` GitHub environment**. npm releases must publish rcs un
   signs and `mvn deploy`s the rc to Maven Central. The Maven settings and GPG key and passphrase
   are mounted as Docker secrets.
 
+- **Cloudflare deployer**: when Release Please cuts a `confidence-cloudflare-resolver` release,
+  `publish-cloudflare-deployer-image` builds the `confidence-cloudflare-resolver.deployer` stage
+  from the release tag on amd64 and arm64 runners (with `DEPLOYER_VERSION` set to the version) and
+  pushes each by digest; `publish-cloudflare-deployer-manifest` joins them under one tag,
+  `ghcr.io/spotify/confidence-cloudflare-deployer:<release tag>`. Release candidates never get
+  `latest`: that tag is main's, and existing deployments pull it.
+
 ### Post-release
 
 After a release is published, remember to update internal version registries with the new version numbers.
