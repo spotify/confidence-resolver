@@ -1,7 +1,8 @@
 // End-to-end: the Worker as the deployer image builds it, under wrangler dev, with the e2e
 // credential's real module and real ingestion. The cases follow the JS and Go providers' e2e tests,
 // minus the provider-side evaluation (dot paths, defaults, type coercion): the Worker returns raw
-// resolves. The remote materialization store doesn't exist here; sticky assignments come from KV.
+// resolves. The remote materialization store doesn't exist here: sticky assignments come from KV, and
+// a second Worker without the KV binding checks what happens without them.
 
 import { readFile } from 'node:fs/promises';
 import { describe, expect, inject, it } from 'vitest';
@@ -19,8 +20,8 @@ interface ResolvedFlag {
   assignmentOrigin?: string;
 }
 
-async function resolve(flags: string[], evaluationContext: Record<string, unknown>, apply = false) {
-  const response = await fetch(`${url}/v1/flags:resolve`, {
+async function resolve(flags: string[], evaluationContext: Record<string, unknown>, apply = false, base = url) {
+  const response = await fetch(`${base}/v1/flags:resolve`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ flags: flags.map(f => `flags/${f}`), evaluationContext, clientSecret, apply }),
@@ -29,8 +30,8 @@ async function resolve(flags: string[], evaluationContext: Record<string, unknow
   return (await response.json()) as { resolvedFlags: ResolvedFlag[]; resolveToken?: string; resolveId: string };
 }
 
-async function resolveOne(flag: string, evaluationContext: Record<string, unknown>) {
-  const { resolvedFlags } = await resolve([flag], evaluationContext);
+async function resolveOne(flag: string, evaluationContext: Record<string, unknown>, base = url) {
+  const { resolvedFlags } = await resolve([flag], evaluationContext, false, base);
   expect(resolvedFlags).toHaveLength(1);
   return resolvedFlags[0]!;
 }
@@ -105,6 +106,29 @@ describe('resolve', () => {
   });
 });
 
+describe('without KV', () => {
+  const noKv = inject('noKvWorkerUrl');
+
+  it('fails flags that need sticky assignments', async () => {
+    const flag = await resolveOne('web-sdk-e2e-flag', { targeting_key: STICKY.unit, sticky: true }, noKv);
+    expect(flag.reason).toBe('RESOLVE_REASON_MATERIALIZATION_NOT_SUPPORTED');
+    expect(flag.variant ?? '').toBe('');
+    expect(flag.value).toBeUndefined();
+  });
+
+  it('resolves the same flag when it needs no sticky assignment', async () => {
+    const flag = await resolveOne('web-sdk-e2e-flag', { targeting_key: 'test-a', sticky: false }, noKv);
+    expect(flag.variant).toBe('flags/web-sdk-e2e-flag/variants/control');
+  });
+
+  it('still decides materialized segment membership from the module', async () => {
+    const included = await resolveOne('custom-targeted-flag', { user_id: 'user-a' }, noKv);
+    expect(included.variant).toBe('flags/custom-targeted-flag/variants/cake-exclamation');
+    const excluded = await resolveOne('custom-targeted-flag', { user_id: 'user-x' }, noKv);
+    expect(excluded.variant).toBe('flags/custom-targeted-flag/variants/default');
+  });
+});
+
 describe('flag logs', () => {
   it('reach ingestion, which accepts them', { timeout: 30_000 }, async () => {
     await resolve(['web-sdk-e2e-flag'], { targeting_key: 'test-a', sticky: false }, true);
@@ -115,6 +139,6 @@ describe('flag logs', () => {
     }
     expect(statuses.length).toBeGreaterThan(0);
     expect(statuses.every(s => s === 200)).toBe(true);
-    expect(await readFile(inject('workerLog'), 'utf8')).not.toContain('confidence resolver:');
+    for (const log of inject('workerLogs')) expect(await readFile(log, 'utf8')).not.toContain('confidence resolver:');
   });
 });

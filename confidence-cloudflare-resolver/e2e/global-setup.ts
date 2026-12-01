@@ -8,7 +8,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { type AddressInfo, createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -21,8 +21,9 @@ import { STICKY } from './fixtures';
 declare module 'vitest' {
   export interface ProvidedContext {
     workerUrl: string;
+    noKvWorkerUrl: string;
     ingestUrl: string;
-    workerLog: string;
+    workerLogs: string[];
     clientSecret: string;
   }
 }
@@ -85,32 +86,59 @@ export default async function setup(project: TestProject) {
       ].join('\n'),
       { mode: 0o600 },
     );
-    const port = await freePort();
-    const workerLog = join(dir, 'worker.log');
-    const worker = spawnLogged(
-      'yarn',
-      ['wrangler', 'dev', '-c', config, '--local', '--ip', '127.0.0.1', '--port', String(port)].concat([
-        '--persist-to',
-        persist,
-        '--env-file',
-        envFile,
-        '--show-interactive-dev-session=false',
-      ]),
-      workerLog,
-    );
-    cleanups.push(() => stop(worker));
-    const workerUrl = `http://127.0.0.1:${port}`;
-    await waitUntilUp(workerUrl, worker);
+    // The same build without the KV binding: sticky assignments disabled.
+    const noKvConfig = 'build/deploy.no-kv.wrangler.toml';
+    await writeFile(join(root, noKvConfig), withoutKv(await readFile(join(root, config), 'utf8')));
+    cleanups.push(() => rm(join(root, noKvConfig), { force: true }));
 
-    project.provide('workerUrl', workerUrl);
+    const [worker, noKvWorker] = await Promise.all([
+      startWorker(config, persist, envFile, join(dir, 'worker.log')),
+      startWorker(noKvConfig, join(dir, 'state-no-kv'), envFile, join(dir, 'worker-no-kv.log')),
+    ]);
+    cleanups.push(worker.stop, noKvWorker.stop);
+    await Promise.all([worker.up, noKvWorker.up]);
+
+    project.provide('workerUrl', worker.url);
+    project.provide('noKvWorkerUrl', noKvWorker.url);
     project.provide('ingestUrl', ingest.url);
-    project.provide('workerLog', workerLog);
+    project.provide('workerLogs', [worker.log, noKvWorker.log]);
     project.provide('clientSecret', clientSecret);
   } catch (error) {
     await teardown();
     throw error;
   }
   return teardown;
+}
+
+interface Worker {
+  url: string;
+  log: string;
+  /** Settles when the Worker answers; rejects if it exits or doesn't answer in 60 s. */
+  up: Promise<void>;
+  stop(): Promise<void>;
+}
+
+async function startWorker(config: string, persist: string, envFile: string, log: string): Promise<Worker> {
+  const [port, inspectorPort] = [await freePort(), await freePort()];
+  const child = spawnLogged(
+    'yarn',
+    ['wrangler', 'dev', '-c', config, '--local', '--ip', '127.0.0.1', '--port', String(port)].concat(
+      ['--inspector-port', String(inspectorPort), '--persist-to', persist, '--env-file', envFile],
+      ['--show-interactive-dev-session=false'],
+    ),
+    log,
+  );
+  const url = `http://127.0.0.1:${port}`;
+  const up = waitUntilUp(url, child);
+  up.catch(() => {}); // awaited by the caller; don't report it unhandled meanwhile
+  return { url, log, up, stop: () => stop(child) };
+}
+
+/** The generated config without its [[kv_namespaces]] table. */
+function withoutKv(toml: string): string {
+  const out = toml.replace(/\n\[\[kv_namespaces\]\]\n(?:[^\n[][^\n]*\n)*/, '\n');
+  if (out === toml || out.includes('CONFIDENCE_MATERIALIZATIONS_KV')) throw new Error('no KV binding to remove');
+  return out;
 }
 
 /**
