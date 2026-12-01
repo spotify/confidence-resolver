@@ -1,19 +1,18 @@
 # confidence-cloudflare-resolver Makefile
-# Cloudflare Worker - deployment via deployer/Dockerfile
+# The Worker (worker/) and its deployer (deploy/), a yarn 4 project. The Rust worker in src/ is
+# reference only until it is removed.
 
-.PHONY: build lint clean
+.PHONY: build test lint clean
 
 build:
-	RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
-		cargo build --target wasm32-unknown-unknown --release
-		
+	yarn deployer:build
+
+test:
+	yarn test
+
 lint:
-	RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
-		cargo clippy --lib --target wasm32-unknown-unknown --release -- -D warnings
+	yarn typecheck
+	yarn format:check
 
 clean:
-	cargo clean
-
-# Note: Build/deployment handled by deployer/Dockerfile
-# See: deployer/README.md
-
+	rm -rf build

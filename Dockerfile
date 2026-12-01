@@ -101,6 +101,43 @@ RUN --mount=type=secret,id=maven_settings \
     mvn -s /run/secrets/maven_settings --batch-mode -DskipTests deploy
 
 # ==============================================================================
+# Cloudflare resolver (Worker and deployer)
+# ==============================================================================
+# Debian, not Alpine: wrangler's workerd is built for glibc.
+FROM node:22-bookworm-slim AS confidence-cloudflare-resolver.base
+
+RUN apt-get update && apt-get install -y --no-install-recommends make && rm -rf /var/lib/apt/lists/* \
+    && corepack enable
+
+# The repository layout: the tests read openfeature-provider/testdata by relative path.
+WORKDIR /src/confidence-cloudflare-resolver
+
+COPY confidence-cloudflare-resolver/package.json confidence-cloudflare-resolver/yarn.lock confidence-cloudflare-resolver/.yarnrc.yml ./
+RUN yarn install --immutable
+
+COPY openfeature-provider/testdata/ /src/openfeature-provider/testdata/
+COPY confidence-cloudflare-resolver/Makefile confidence-cloudflare-resolver/tsconfig.json \
+     confidence-cloudflare-resolver/vitest.config.ts confidence-cloudflare-resolver/prettier.config.cjs \
+     confidence-cloudflare-resolver/.prettierignore ./
+COPY confidence-cloudflare-resolver/worker/ ./worker/
+COPY confidence-cloudflare-resolver/deploy/ ./deploy/
+
+FROM confidence-cloudflare-resolver.base AS confidence-cloudflare-resolver.build
+RUN make build
+
+FROM confidence-cloudflare-resolver.build AS confidence-cloudflare-resolver.test
+RUN make test
+
+FROM confidence-cloudflare-resolver.build AS confidence-cloudflare-resolver.lint
+RUN make lint
+
+# The customer-facing image: one deployer run per container. See deploy/ and the README.
+FROM confidence-cloudflare-resolver.build AS confidence-cloudflare-resolver.deployer
+ARG DEPLOYER_VERSION=dev
+ENV DEPLOYER_VERSION=${DEPLOYER_VERSION}
+CMD ["node", "build/deployer.mjs"]
+
+# ==============================================================================
 # E2E - end-to-end tests against the Confidence backend (needs secrets)
 # ==============================================================================
 FROM scratch AS e2e
@@ -116,3 +153,5 @@ COPY --from=openfeature-provider-go.lint /src/openfeature-provider/go/go.mod /ma
 COPY --from=openfeature-provider-java.build /src/openfeature-provider/java/pom.xml /markers/build-openfeature-java
 COPY --from=openfeature-provider-java.test /src/openfeature-provider/java/pom.xml /markers/test-openfeature-java
 COPY --from=openfeature-provider-java.lint /src/openfeature-provider/java/pom.xml /markers/lint-openfeature-java
+COPY --from=confidence-cloudflare-resolver.test /src/confidence-cloudflare-resolver/package.json /markers/test-cloudflare-resolver
+COPY --from=confidence-cloudflare-resolver.lint /src/confidence-cloudflare-resolver/package.json /markers/lint-cloudflare-resolver

@@ -31,3 +31,7 @@ temp/
 *.swp
 *.swo
 *~
+
+# Cloudflare resolver local output: may hold a fetched module, its log token and dev secrets
+confidence-cloudflare-resolver/build
+confidence-cloudflare-resolver/.wrangler
