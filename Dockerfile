@@ -133,15 +133,33 @@ FROM confidence-cloudflare-resolver.build AS confidence-cloudflare-resolver.lint
 RUN make lint
 
 # The customer-facing image: one deployer run per container. See deploy/ and the README.
-FROM confidence-cloudflare-resolver.build AS confidence-cloudflare-resolver.deployer
+# Production dependencies only (wrangler, which bundles worker/ at deploy time), as the node user:
+# the deployer writes its output into build/.
+FROM node:22-bookworm-slim AS confidence-cloudflare-resolver.deployer
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+    && corepack enable
+WORKDIR /src/confidence-cloudflare-resolver
+RUN chown node:node /src/confidence-cloudflare-resolver
+USER node
+COPY --chown=node:node confidence-cloudflare-resolver/package.json confidence-cloudflare-resolver/yarn.lock confidence-cloudflare-resolver/.yarnrc.yml ./
+RUN yarn workspaces focus --production && yarn cache clean --all
+COPY --chown=node:node confidence-cloudflare-resolver/worker/ ./worker/
+COPY --chown=node:node --from=confidence-cloudflare-resolver.build /src/confidence-cloudflare-resolver/build/deployer.mjs ./build/
 ARG DEPLOYER_VERSION=dev
 ENV DEPLOYER_VERSION=${DEPLOYER_VERSION}
 CMD ["node", "build/deployer.mjs"]
 
-# Runs the deployer image's build offline and the resulting Worker under wrangler dev. The built
-# module embeds the client secret: wrangler's state and temp files live on tmpfs, and the build's
-# output is removed in the same step, so none of it reaches a layer.
-FROM confidence-cloudflare-resolver.deployer AS confidence-cloudflare-resolver.test_e2e
+# Checks that the deployer image can bundle the Worker: a wrangler dry run, on a fixture module.
+FROM confidence-cloudflare-resolver.deployer AS confidence-cloudflare-resolver.deployer_check
+COPY openfeature-provider/testdata/modules/basic-st.wasm ./build/module.wasm
+RUN printf 'name = "check"\nmain = "../worker/index.ts"\ncompatibility_date = "2025-01-28"\n' > build/check.toml \
+    && WRANGLER_SEND_METRICS=false yarn wrangler deploy --dry-run --outdir build/check -c build/check.toml
+
+# Runs the deployer's offline build and the resulting Worker under wrangler dev (with the dev
+# dependencies the tests need; deployer_check covers the production image). The built module embeds
+# the client secret: wrangler's state and temp files live on tmpfs, and the build's output is
+# removed in the same step, so none of it reaches a layer.
+FROM confidence-cloudflare-resolver.build AS confidence-cloudflare-resolver.test_e2e
 RUN --mount=type=secret,id=confidence_client_secret \
     --mount=type=secret,id=confidence_client_encryption_key \
     --mount=type=tmpfs,target=/tmp \
@@ -170,3 +188,4 @@ COPY --from=openfeature-provider-java.test /src/openfeature-provider/java/pom.xm
 COPY --from=openfeature-provider-java.lint /src/openfeature-provider/java/pom.xml /markers/lint-openfeature-java
 COPY --from=confidence-cloudflare-resolver.test /src/confidence-cloudflare-resolver/package.json /markers/test-cloudflare-resolver
 COPY --from=confidence-cloudflare-resolver.lint /src/confidence-cloudflare-resolver/package.json /markers/lint-cloudflare-resolver
+COPY --from=confidence-cloudflare-resolver.deployer_check /src/confidence-cloudflare-resolver/package.json /markers/deployer-check-cloudflare-resolver
