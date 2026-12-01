@@ -6,7 +6,7 @@ from openfeature import api
 from openfeature.api import set_provider_and_wait
 from openfeature.evaluation_context import EvaluationContext
 
-from confidence import ConfidenceProvider
+from confidence import ConfidenceProvider, ProviderConfig
 
 # E2E test configuration - matches Go e2e_test.go
 E2E_CLIENT_SECRET = os.environ["CONFIDENCE_CLIENT_SECRET"]
@@ -23,7 +23,7 @@ class TestFlagResolveWithRemoteMaterializationStore:
         provider = ConfidenceProvider(
             client_secret=E2E_CLIENT_SECRET,
             encryption_key=os.environ["CONFIDENCE_CLIENT_ENCRYPTION_KEY"],
-            use_remote_materialization_store=True,
+            config=ProviderConfig(use_remote_materialization_store=True),
         )
 
         try:
@@ -54,7 +54,7 @@ class TestFlagResolveWithRemoteMaterializationStore:
         provider = ConfidenceProvider(
             client_secret=E2E_CLIENT_SECRET,
             encryption_key=os.environ["CONFIDENCE_CLIENT_ENCRYPTION_KEY"],
-            use_remote_materialization_store=True,
+            config=ProviderConfig(use_remote_materialization_store=True),
         )
 
         try:
@@ -89,7 +89,7 @@ class TestFlagResolveWithoutMaterializationStore:
         provider = ConfidenceProvider(
             client_secret=E2E_CLIENT_SECRET,
             encryption_key=os.environ["CONFIDENCE_CLIENT_ENCRYPTION_KEY"],
-            use_remote_materialization_store=False,
+            config=ProviderConfig(use_remote_materialization_store=False),
         )
 
         try:
@@ -158,5 +158,33 @@ class TestFlagResolveWithEncryptedState:
                 evaluation_context=ctx,
             )
             assert result.value == "control"
+        finally:
+            provider.shutdown()
+
+
+class TestStickyAssignmentWithRemoteMaterializationStore:
+    """E2E test for sticky assignments read through the hosted store (matches Go)."""
+
+    def test_sticky_unit_keeps_its_assignment(self) -> None:
+        """The flag has a running experiment with a sticky assignment for test-3 and paused
+        intake. If this breaks, the experiment may have been removed or the materialization
+        cleaned out."""
+        provider = ConfidenceProvider(
+            client_secret=os.environ["CONFIDENCE_CLIENT_SECRET"],
+            encryption_key=os.environ["CONFIDENCE_CLIENT_ENCRYPTION_KEY"],
+            config=ProviderConfig(use_remote_materialization_store=True),
+        )
+        try:
+            set_provider_and_wait(provider)
+            client = api.get_client()
+            result = client.get_float_details(
+                flag_key="web-sdk-e2e-flag.double",
+                default_value=-1.0,
+                evaluation_context=EvaluationContext(
+                    targeting_key="test-3", attributes={"sticky": True}
+                ),
+            )
+            assert result.value == 99.99, result.error_message
+            assert result.variant == "flags/web-sdk-e2e-flag/variants/sticky"
         finally:
             provider.shutdown()
