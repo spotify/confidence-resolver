@@ -4,11 +4,13 @@
   "type": "module",
   "packageManager": "yarn@4.18.1",
   "scripts": {
-    "proto:gen": "rm -rf worker/proto && mkdir -p worker/proto && protoc --plugin=node_modules/.bin/protoc-gen-ts_proto --ts_proto_opt useOptionals=messages --ts_proto_opt esModuleInterop=true --ts_proto_opt forceLong=bigint --ts_proto_out worker/proto -I../openfeature-provider/proto ../openfeature-provider/proto/confidence/flags/wasm/v1/api.proto ../openfeature-provider/proto/confidence/flags/resolver/v1/api.proto",
+    "proto:gen": "rm -rf worker/proto && mkdir -p worker/proto && protoc --plugin=node_modules/.bin/protoc-gen-ts_proto --ts_proto_opt useOptionals=messages --ts_proto_opt esModuleInterop=true --ts_proto_opt forceLong=bigint --ts_proto_out worker/proto -I../openfeature-provider/proto ../openfeature-provider/proto/confidence/flags/wasm/v1/api.proto ../openfeature-provider/proto/confidence/flags/wasm/v1/client_module.proto ../openfeature-provider/proto/confidence/flags/resolver/v1/api.proto",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "format": "prettier -w .",
-    "format:check": "prettier -c ."
+    "format:check": "prettier -c .",
+    "deployer:build": "esbuild deploy/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=build/deployer.mjs",
+    "deployer": "yarn deployer:build && node build/deployer.mjs"
   },
   "dependencies": {
     "@bufbuild/protobuf": "2.17.0"
@@ -16,6 +18,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261112.1",
     "@types/node": "22.19.1",
+    "esbuild": "0.28.2",
     "prettier": "3.9.6",
     "ts-proto": "2.18.5",
     "typescript": "5.9.3",

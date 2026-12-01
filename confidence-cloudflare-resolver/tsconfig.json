@@ -11,5 +11,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["worker", "vitest.config.ts"]
+  "include": ["worker", "deploy", "vitest.config.ts"]
 }

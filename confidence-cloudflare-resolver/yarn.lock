@@ -943,6 +943,7 @@ __metadata:
     "@bufbuild/protobuf": "npm:2.17.0"
     "@cloudflare/workers-types": "npm:5.20261112.1"
     "@types/node": "npm:22.19.1"
+    esbuild: "npm:0.28.2"
     prettier: "npm:3.9.6"
     ts-proto: "npm:2.18.5"
     typescript: "npm:5.9.3"
