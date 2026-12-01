@@ -19,7 +19,7 @@ const record = (unit: string, materialization: string, rule: string, variant = '
   Materialization_Record.fromPartial({ unit, materialization, rule, variant });
 
 describe('keys', () => {
-  // Ported from the Rust worker's materialization.rs: the format is what existing KV data uses.
+  // Ported from the previous (Rust) worker: the format is what existing KV data uses.
   it.each([
     ['user_123', 'exp_abc', 'rule_1', 'mat:user_123:exp_abc:rule_1'],
     ['user:123', 'exp_abc', 'rule_1', 'mat:user%3A123:exp_abc:rule_1'],

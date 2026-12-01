@@ -1,8 +1,5 @@
 worker/proto
 node_modules
-target
 build
-deployer
-src
 *.md
 package-lock.json

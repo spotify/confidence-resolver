@@ -20,7 +20,7 @@ run by the provider in a wasm runtime. The resolver itself lives in state-to-was
 - **openfeature-provider/<lang>/** — the providers (Go, Java, JS, Python, Ruby, Rust)
 - **openfeature-provider/proto/** — verbatim copies of the state-to-wasm protos providers use; see
   its README for the source commit and how to update
-- **confidence-cloudflare-resolver/** — Cloudflare Worker resolver (reference, pending rewrite)
+- **confidence-cloudflare-resolver/** — Cloudflare Worker resolver and its deployer image (TypeScript; runs the credential's single-threaded module)
 
 ## Build & Run
 

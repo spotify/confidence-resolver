@@ -1,6 +1,5 @@
 # confidence-cloudflare-resolver Makefile
-# The Worker (worker/) and its deployer (deploy/), a yarn 4 project. The Rust worker in src/ is
-# reference only until it is removed.
+# The Worker (worker/) and its deployer (deploy/), a yarn 4 project.
 
 .PHONY: build test test-e2e lint clean
 
