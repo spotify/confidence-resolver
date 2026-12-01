@@ -15,12 +15,20 @@ const basicModule = compile(readFileSync(new URL('basic-st.wasm', testdata)));
 const intakeModule = compile(readFileSync(new URL('intake-st.wasm', testdata)));
 const filterModule = compile(readFileSync(new URL('../assets/dedupe-filter.wasm', import.meta.url)));
 
+class FailingWarmResolver extends Resolver {
+  override warm(): void {
+    throw new Error('module trapped');
+  }
+}
+
 const KEY = btoa(String.fromCharCode(...new Uint8Array(16).map((_, i) => i + 1)));
 
-async function newApp(options: { module?: WebAssembly.Module; forceApply?: boolean; kv?: FakeKv } = {}) {
+async function newApp(
+  options: { module?: WebAssembly.Module; forceApply?: boolean; kv?: FakeKv; failWarm?: boolean } = {},
+) {
   const failures: unknown[] = [];
   const logs: Uint8Array[] = [];
-  const resolver = new Resolver({
+  const resolver = new (options.failWarm ? FailingWarmResolver : Resolver)({
     module: options.module ?? basicModule,
     applyFilter: dedupeFilter(filterModule, 8),
     schemaFilter: dedupeFilter(filterModule, 2),
@@ -112,10 +120,18 @@ describe('app', () => {
     expect((await call('OPTIONS', '/v1/flags:resolve')).status).toBe(200);
   });
 
-  it('serves the module etag and version', async () => {
+  it('serves the module etag and version, warming the module', async () => {
     const { call } = await newApp();
     const res = await call('GET', '/v1/state:etag');
-    expect(await res.json()).toEqual({ etag: '"etag-1"', version: '1.2.3' });
+    const body = (await res.json()) as { etag: string; version: string; memoryBytes: number };
+    expect(body).toMatchObject({ etag: '"etag-1"', version: '1.2.3' });
+    expect(body.memoryBytes).toBeGreaterThan(0);
+  });
+
+  it('answers the etag with 500 when the module fails to warm', async () => {
+    const { call, failures } = await newApp({ failWarm: true });
+    expect((await call('GET', '/v1/state:etag')).status).toBe(500);
+    expect(failures).toHaveLength(1);
   });
 
   it('accepts telemetry uploads and 404s anything else', async () => {

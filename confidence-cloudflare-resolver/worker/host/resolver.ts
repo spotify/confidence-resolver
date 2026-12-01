@@ -205,6 +205,16 @@ export class Resolver {
     return new TextDecoder().decode(instance.take(instance.call(() => snapshot(openMetrics ? 1 : 0)) as bigint));
   }
 
+  /**
+   * Instantiates the module if needed and unpacks every segment bitset (as Go's `Warm`), so the
+   * instance holds its full working set. Resolves otherwise unpack lazily: a Worker isolate is
+   * short-lived and rarely needs every segment, so this is for verifying a deployment, not for
+   * serving. Throws if the module fails to instantiate or traps.
+   */
+  warm(): void {
+    this.instance().warm();
+  }
+
   /** Bytes of linear memory the current instance holds (0 without one). */
   memoryBytes(): number {
     return this.current?.memory.buffer.byteLength ?? 0;
@@ -247,6 +257,7 @@ type Outcome =
 class Instance {
   private readonly exports: Exports;
   private poisoned = false;
+  private warmed = false;
   private context: Context | undefined;
 
   constructor(
@@ -266,8 +277,14 @@ class Instance {
     });
     exports = instance.exports as unknown as Exports;
     this.exports = exports;
+  }
+
+  /** Unpacks every segment bitset, once per instance. */
+  warm(): void {
+    if (this.warmed) return;
     const unpack = this.optional('unpack_bitsets');
     if (unpack) this.call(() => unpack());
+    this.warmed = true;
   }
 
   get memory(): WebAssembly.Memory {

@@ -351,6 +351,22 @@ describe('Resolver', () => {
     });
   });
 
+  describe('warm', () => {
+    it('instantiates the module and unpacks once per instance', () => {
+      const { resolver } = newResolver();
+      resolver.warm();
+      const warmed = resolver.memoryBytes();
+      expect(warmed).toBeGreaterThan(0);
+      resolver.warm();
+      expect(resolver.memoryBytes()).toBe(warmed);
+    });
+
+    it('is not needed to resolve', async () => {
+      const { resolver } = newResolver();
+      expect((await resolve(resolver, 'u1', 'flags/plain')).resolvedFlags).toHaveLength(1);
+    });
+  });
+
   it('reports metrics', async () => {
     const { resolver } = newResolver();
     await resolve(resolver, 'u1', 'flags/plain');

@@ -4,7 +4,7 @@
 //   POST /v1/flags:resolve     ResolveFlagsRequest → ResolveFlagsResponse
 //   POST /v1/flags:apply       ApplyFlagsRequest → ApplyFlagsResponse
 //   POST /v1/telemetry:upload  accepted and ignored, as before
-//   GET  /v1/state:etag        { etag, version } of the deployed module
+//   GET  /v1/state:etag        { etag, version, memoryBytes } of the deployed module, warmed
 //   OPTIONS *                  CORS preflight
 
 import type { Context, MaterializationStore, Resolver } from '../host/resolver';
@@ -44,7 +44,15 @@ async function route(config: AppConfig, request: Request, ctx: Context): Promise
   if (request.method === 'OPTIONS') return new Response('', { status: 200 });
   const { pathname } = new URL(request.url);
   if (request.method === 'GET' && pathname === '/v1/state:etag') {
-    return Response.json({ etag: config.etag, version: config.version });
+    // Also the deployer's post-deploy check: the answer proves that the module behind this etag
+    // instantiates and fits in memory with every bitset unpacked (once per instance; resolves
+    // otherwise unpack lazily). A module that fails answers 500, and the deployer rolls back.
+    try {
+      config.resolver.warm();
+    } catch (error) {
+      return failure(config, error);
+    }
+    return Response.json({ etag: config.etag, version: config.version, memoryBytes: config.resolver.memoryBytes() });
   }
   if (request.method === 'POST') {
     switch (pathname) {
