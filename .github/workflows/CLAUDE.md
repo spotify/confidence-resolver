@@ -27,6 +27,11 @@ run in the **`deployment` GitHub environment**. npm releases must publish rcs un
   out the release tag and builds the Dockerfile's `openfeature-provider-java.publish` stage, which
   signs and `mvn deploy`s the rc to Maven Central. The Maven settings and GPG key and passphrase
   are mounted as Docker secrets.
+- **Python**: `publish-python-provider-release` runs when Release Please cuts a python release. It
+  checks out the release tag, builds the Dockerfile's `openfeature-provider-python.artifact` stage
+  (wheel and sdist) and uploads it to PyPI with trusted publishing (OIDC, `environment: deployment`).
+  The release tag looks like `openfeature-provider-python-v0.16.0-rc1`; PEP 440 normalizes the
+  version to `0.16.0rc1`.
 
 ### Post-release
 
