@@ -3,9 +3,9 @@
 > [!IMPORTANT]
 > This guide covers the release candidates built from this branch — the state2wasm line, where
 > each credential's flags are compiled into a flag module fetched from the Confidence CDN.
-> Rewritten so far: Java (`0.24.0-rc`, from `0.23`), Go (`0.30.0-rc`, from `0.29`). The
-> JavaScript, Python, Ruby and Rust providers are not rewritten yet; keep using their `main`
-> releases.
+> Rewritten so far: Java (`0.24.0-rc`, from `0.23`), Go (`0.30.0-rc`, from `0.29`), Python
+> (`0.16.0rc`, from `0.15`). The JavaScript, Ruby and Rust providers are not rewritten yet; keep
+> using their `main` releases.
 
 See the [repository README](../README.md) for what the rewrite changes and why, and the
 [Integration Guide](INTEGRATION_GUIDE.md) for concepts shared with the `main` providers.
@@ -65,3 +65,26 @@ error propagate. Details and tradeoffs: [Java](java/README.md#initialization-at-
   modules later.
 
 For the full picture see the provider READMEs: [Java](java/README.md), [Go](go/README.md).
+
+## Python (`0.16.0rc`, from `0.15`)
+
+Python is a breaking rewrite. Install release candidates with `pip install --pre`.
+
+- **Constructor and config.** `ConfidenceProvider(client_secret, encryption_key, config=None)`;
+  everything else moves into a frozen `ProviderConfig` dataclass (`materialization_store`,
+  `use_remote_materialization_store`, `max_memory_bytes`, `state_poll_interval`,
+  `initialization_timeout`, `exposure_mode`, `http_client`, `logger`). The constructor raises
+  `ValueError` for invalid arguments and does no network I/O.
+- **Removed constructor arguments:** `log_poll_interval` and `assign_poll_interval` (logs flush
+  on a timer, on module swaps and on `shutdown()`), `grpc_channel`, `state_fetcher`, `flag_logger`,
+  `wasm_bytes`. `enable_apply_dedup` is now `ExposureMode`, and `disable_exposure_collection` is
+  `ExposureMode.NONE`.
+- **`initialize()` raises** when initialization times out (`GeneralError`, recovers in the
+  background) or fails terminally (`ProviderFatalError`), so `set_provider_and_wait` rethrows; see
+  [Initialization at startup](python/README.md#initialization-at-startup).
+- **`track()` is not supported yet**: it logs a warning once and does nothing.
+- **`SnapshotConfig` and `get_prometheus_metrics` are removed.**
+- **The remote materialization store speaks HTTP** instead of gRPC (`grpcio` is no longer a
+  dependency), and takes an `httpx` client instead of a gRPC channel.
+- **Runs the single-threaded flag module** (`OPENFEATURE_ST_1`), with one instance behind a lock;
+  see the [README](python/README.md#differences-from-the-go-and-java-providers).
