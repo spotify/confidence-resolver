@@ -43,6 +43,7 @@ interface State {
 
 export async function deploy(deps: Deps): Promise<Outcome> {
   const { config, cloudflare: cf, log } = deps;
+  if (config.noDeploy && !config.cloudflareApiToken) return buildOffline(deps);
   const account = await resolveAccount(deps);
   await checkPermissions(deps, account);
 
@@ -74,24 +75,7 @@ export async function deploy(deps: Deps): Promise<Outcome> {
   }
 
   const kvNamespaceId = config.stickyAssignments ? await kvNamespace(deps, account) : undefined;
-  await deps.writeFile(deps.paths.module, module.wasm);
-  await deps.writeFile(
-    deps.paths.config,
-    renderConfig({
-      name: config.workerName,
-      accountId: account,
-      main: deps.paths.main,
-      kvNamespaceId,
-      vars: {
-        RESOLVER_STATE_ETAG: module.etag,
-        DEPLOYER_VERSION: config.deployerVersion,
-        ALLOWED_ORIGIN: config.allowedOrigin,
-        FORCE_APPLY: config.forceApply,
-        MATERIALIZATION_TTL_SECONDS: config.materializationTtlSeconds,
-      },
-      append: config.wranglerConfigAppendFile ? await deps.readFile(config.wranglerConfigAppendFile) : undefined,
-    }),
-  );
+  await writeBuild(deps, module, account, kvNamespaceId);
   await noticeRetiredResources(deps, account);
   if (config.noDeploy) {
     log(`NO_DEPLOY is set: wrote ${deps.paths.config} and ${deps.paths.module}, not deploying`);
@@ -126,6 +110,48 @@ export async function deploy(deps: Deps): Promise<Outcome> {
     throw new DeployError(`the new version failed verification and was rolled back`, { cause: error });
   }
   return 'deployed';
+}
+
+/**
+ * NO_DEPLOY without CLOUDFLARE_API_TOKEN: fetch and check the module and write the Worker's config,
+ * touching no Cloudflare API. The result runs under `wrangler dev`, which is how the e2e tests run
+ * what the image builds. With sticky assignments the KV binding gets a placeholder id, which local
+ * KV accepts.
+ */
+async function buildOffline(deps: Deps): Promise<Outcome> {
+  const { config, log } = deps;
+  const module = await deps.fetchModule();
+  log(`Module ${module.etag}: ${module.wasm.length} bytes`);
+  checkModule(module.wasm);
+  await writeBuild(deps, module, config.cloudflareAccountId, config.stickyAssignments ? 'local' : undefined);
+  log(`NO_DEPLOY without CLOUDFLARE_API_TOKEN: wrote ${deps.paths.config} and ${deps.paths.module} offline`);
+  return 'built';
+}
+
+async function writeBuild(
+  { config, paths, writeFile, readFile }: Deps,
+  module: Module,
+  accountId: string | undefined,
+  kvNamespaceId: string | undefined,
+): Promise<void> {
+  await writeFile(paths.module, module.wasm);
+  await writeFile(
+    paths.config,
+    renderConfig({
+      name: config.workerName,
+      accountId,
+      main: paths.main,
+      kvNamespaceId,
+      vars: {
+        RESOLVER_STATE_ETAG: module.etag,
+        DEPLOYER_VERSION: config.deployerVersion,
+        ALLOWED_ORIGIN: config.allowedOrigin,
+        FORCE_APPLY: config.forceApply,
+        MATERIALIZATION_TTL_SECONDS: config.materializationTtlSeconds,
+      },
+      append: config.wranglerConfigAppendFile ? await readFile(config.wranglerConfigAppendFile) : undefined,
+    }),
+  );
 }
 
 async function resolveAccount({ config, cloudflare, log }: Deps): Promise<string> {

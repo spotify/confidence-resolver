@@ -106,7 +106,7 @@ RUN --mount=type=secret,id=maven_settings \
 # Debian, not Alpine: wrangler's workerd is built for glibc.
 FROM node:22-bookworm-slim AS confidence-cloudflare-resolver.base
 
-RUN apt-get update && apt-get install -y --no-install-recommends make && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends make ca-certificates && rm -rf /var/lib/apt/lists/* \
     && corepack enable
 
 # The repository layout: the tests read openfeature-provider/testdata by relative path.
@@ -117,10 +117,11 @@ RUN yarn install --immutable
 
 COPY openfeature-provider/testdata/ /src/openfeature-provider/testdata/
 COPY confidence-cloudflare-resolver/Makefile confidence-cloudflare-resolver/tsconfig.json \
-     confidence-cloudflare-resolver/vitest.config.ts confidence-cloudflare-resolver/prettier.config.cjs \
-     confidence-cloudflare-resolver/.prettierignore ./
+     confidence-cloudflare-resolver/vitest.config.ts confidence-cloudflare-resolver/vitest.e2e.config.ts \
+     confidence-cloudflare-resolver/prettier.config.cjs confidence-cloudflare-resolver/.prettierignore ./
 COPY confidence-cloudflare-resolver/worker/ ./worker/
 COPY confidence-cloudflare-resolver/deploy/ ./deploy/
+COPY confidence-cloudflare-resolver/e2e/ ./e2e/
 
 FROM confidence-cloudflare-resolver.base AS confidence-cloudflare-resolver.build
 RUN make build
@@ -137,12 +138,26 @@ ARG DEPLOYER_VERSION=dev
 ENV DEPLOYER_VERSION=${DEPLOYER_VERSION}
 CMD ["node", "build/deployer.mjs"]
 
+# Runs the deployer image's build offline and the resulting Worker under wrangler dev. The built
+# module embeds the client secret: wrangler's state and temp files live on tmpfs, and the build's
+# output is removed in the same step, so none of it reaches a layer.
+FROM confidence-cloudflare-resolver.deployer AS confidence-cloudflare-resolver.test_e2e
+RUN --mount=type=secret,id=confidence_client_secret \
+    --mount=type=secret,id=confidence_client_encryption_key \
+    --mount=type=tmpfs,target=/tmp \
+    --mount=type=tmpfs,target=/root/.config/.wrangler \
+    --mount=type=tmpfs,target=/src/confidence-cloudflare-resolver/build/.wrangler \
+    CONFIDENCE_CLIENT_SECRET=$(cat /run/secrets/confidence_client_secret) \
+    CONFIDENCE_CLIENT_ENCRYPTION_KEY=$(cat /run/secrets/confidence_client_encryption_key) \
+    make test-e2e; status=$?; rm -f build/module.wasm build/deploy.wrangler.toml; exit $status
+
 # ==============================================================================
 # E2E - end-to-end tests against the Confidence backend (needs secrets)
 # ==============================================================================
 FROM scratch AS e2e
 COPY --from=openfeature-provider-go.test_e2e /src/openfeature-provider/go/go.mod /markers/test-e2e-openfeature-go
 COPY --from=openfeature-provider-java.test_e2e /src/openfeature-provider/java/pom.xml /markers/test-e2e-openfeature-java
+COPY --from=confidence-cloudflare-resolver.test_e2e /src/confidence-cloudflare-resolver/package.json /markers/test-e2e-cloudflare-resolver
 
 # ==============================================================================
 # All - Build and validate everything (default target)

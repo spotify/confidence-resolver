@@ -11,7 +11,8 @@ export const COMPATIBILITY_DATE = '2025-01-28';
 
 export interface WorkerConfig {
   name: string;
-  accountId: string;
+  /** Omitted for an offline build. */
+  accountId?: string;
   /** Path to worker/index.ts, relative to the config file. */
   main: string;
   kvNamespaceId?: string;
@@ -24,7 +25,7 @@ export function renderConfig(c: WorkerConfig): string {
   const lines = [
     `name = ${str(c.name)}`,
     `main = ${str(c.main)}`,
-    `account_id = ${str(c.accountId)}`,
+    ...(c.accountId ? [`account_id = ${str(c.accountId)}`] : []),
     `compatibility_date = ${str(COMPATIBILITY_DATE)}`,
     '',
     '[observability]',

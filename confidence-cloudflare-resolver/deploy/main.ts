@@ -21,7 +21,7 @@ try {
   await mkdir(build, { recursive: true });
   const outcome = await deploy({
     config,
-    cloudflare: cloudflareApi(config.cloudflareApiToken),
+    cloudflare: cloudflareApi(config.cloudflareApiToken ?? ''),
     fetchModule: () =>
       fetchModule({
         clientSecret: config.clientSecret,
@@ -30,7 +30,7 @@ try {
         log,
       }),
     wrangler: wranglerRunner(root, {
-      CLOUDFLARE_API_TOKEN: config.cloudflareApiToken,
+      ...(config.cloudflareApiToken ? { CLOUDFLARE_API_TOKEN: config.cloudflareApiToken } : {}),
       ...(config.cloudflareAccountId ? { CLOUDFLARE_ACCOUNT_ID: config.cloudflareAccountId } : {}),
     }),
     writeFile: (path, data) => writeFile(path, data),

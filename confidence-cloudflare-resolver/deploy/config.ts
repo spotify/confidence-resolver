@@ -2,7 +2,8 @@
 // setting still exists; see the README for what changed.
 
 export interface Config {
-  cloudflareApiToken: string;
+  /** Optional with NO_DEPLOY: without it the deployer builds offline (see deploy.ts). */
+  cloudflareApiToken?: string;
   cloudflareAccountId?: string;
   clientSecret: string;
   clientEncryptionKey: string;
@@ -60,8 +61,9 @@ export function readConfig(env: Record<string, string | undefined>, warn: (messa
   if (ttl !== undefined && !/^[1-9]\d*$/.test(ttl)) {
     throw new ConfigError('MATERIALIZATION_TTL_SECONDS must be a positive integer');
   }
+  const noDeploy = get('NO_DEPLOY') !== undefined;
   return {
-    cloudflareApiToken: required('CLOUDFLARE_API_TOKEN'),
+    cloudflareApiToken: noDeploy ? get('CLOUDFLARE_API_TOKEN') : required('CLOUDFLARE_API_TOKEN'),
     cloudflareAccountId: get('CLOUDFLARE_ACCOUNT_ID'),
     clientSecret: required('CONFIDENCE_CLIENT_SECRET'),
     clientEncryptionKey: required(
@@ -76,7 +78,7 @@ export function readConfig(env: Record<string, string | undefined>, warn: (messa
     materializationTtlSeconds: ttl,
     resolveTokenEncryptionKey: get('RESOLVE_TOKEN_ENCRYPTION_KEY'),
     forceDeploy: get('FORCE_DEPLOY') !== undefined,
-    noDeploy: get('NO_DEPLOY') !== undefined,
+    noDeploy,
     wranglerConfigAppendFile: get('WRANGLER_CONFIG_APPEND_FILE'),
     wranglerDeployTag: get('WRANGLER_DEPLOY_TAG'),
     wranglerDeployMessage: get('WRANGLER_DEPLOY_MESSAGE'),

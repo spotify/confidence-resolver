@@ -218,6 +218,25 @@ describe('deploy', () => {
     expect(noDeploy.events.filter(e => e.startsWith('wrangler'))).toEqual([]);
   });
 
+  it('builds offline with NO_DEPLOY and no API token, touching no Cloudflare API', async () => {
+    const { deps, events, files, toml } = setup(
+      {},
+      { NO_DEPLOY: '1', CLOUDFLARE_API_TOKEN: '', ENABLE_STICKY_ASSIGNMENTS: '1' },
+    );
+    deps.cloudflare = new Proxy({} as Cloudflare, {
+      get: (_, name) => () => Promise.reject(new Error(`called the Cloudflare API: ${String(name)}`)),
+    });
+    deps.fetch = (async () => {
+      throw new Error('fetched the Worker');
+    }) as unknown as typeof fetch;
+    expect(await deploy(deps)).toBe('built');
+    expect(files.get('build/module.wasm')).toBe(wasm);
+    expect(toml()).not.toContain('account_id');
+    expect(toml()).toContain('binding = "CONFIDENCE_MATERIALIZATIONS_KV"\nid = "local"');
+    expect(toml()).toContain('RESOLVER_STATE_ETAG = "\\"new\\""');
+    expect(events.filter(e => e.startsWith('wrangler') || e.startsWith('warn'))).toEqual([]);
+  });
+
   it('rejects a module whose signatures do not match before deploying', async () => {
     const { deps, events } = setup();
     deps.fetchModule = async () => ({

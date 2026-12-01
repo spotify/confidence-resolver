@@ -10,7 +10,8 @@
     "format": "prettier -w .",
     "format:check": "prettier -c .",
     "deployer:build": "esbuild deploy/main.ts --bundle --platform=node --target=node22 --format=esm --outfile=build/deployer.mjs",
-    "deployer": "yarn deployer:build && node build/deployer.mjs"
+    "deployer": "yarn deployer:build && node build/deployer.mjs",
+    "test:e2e": "vitest run -c vitest.e2e.config.ts"
   },
   "dependencies": {
     "@bufbuild/protobuf": "2.17.0"

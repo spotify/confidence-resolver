@@ -16,6 +16,12 @@ describe('readConfig', () => {
     expect(() => readConfig({ ...base, CLOUDFLARE_API_TOKEN: undefined }, () => {})).toThrow(/CLOUDFLARE_API_TOKEN/);
   });
 
+  it('makes the API token optional with NO_DEPLOY', () => {
+    expect(readConfig({ ...base, CLOUDFLARE_API_TOKEN: undefined, NO_DEPLOY: '1' }, () => {}).cloudflareApiToken).toBe(
+      undefined,
+    );
+  });
+
   it('names the worker after the prefix', () => {
     expect(readConfig(base, () => {}).workerName).toBe('confidence-cloudflare-resolver');
     expect(readConfig({ ...base, WORKER_NAME_PREFIX: 'eu' }, () => {}).workerName).toBe(
