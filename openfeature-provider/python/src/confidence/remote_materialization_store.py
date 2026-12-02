@@ -14,12 +14,12 @@ from confidence._internal.host.envelope import (
     iter_fields,
 )
 from confidence.materialization import (
-    InclusionReadResult,
+    ReadResultInclusion,
     ReadOp,
     ReadResult,
-    VariantReadOp,
-    VariantReadResult,
-    VariantWriteOp,
+    ReadOpVariant,
+    ReadResultVariant,
+    WriteOpVariant,
 )
 
 DEFAULT_URL = "https://resolver.confidence.dev"
@@ -73,7 +73,7 @@ class RemoteMaterializationStore:
             inner = _string(_UNIT, op.unit) + _string(
                 _MATERIALIZATION, op.materialization
             )
-            if isinstance(op, VariantReadOp):
+            if isinstance(op, ReadOpVariant):
                 kind, inner = _READ_OP_VARIANT, inner + _string(_RULE, op.rule)
             else:
                 kind = _READ_OP_INCLUSION
@@ -98,7 +98,7 @@ class RemoteMaterializationStore:
             ) from None
         return results
 
-    def write(self, ops: List[VariantWriteOp]) -> None:
+    def write(self, ops: List[WriteOpVariant]) -> None:
         req = b""
         for op in ops:
             inner = (
@@ -147,5 +147,12 @@ def _decode_result(kind: int, data: bytes) -> ReadResult:
         elif num == _VARIANT and isinstance(value, bytes):
             variant = value.decode()
     if kind == _RESULT_VARIANT:
-        return VariantReadResult(unit, materialization, rule, variant or None)
-    return InclusionReadResult(unit, materialization, included)
+        return ReadResultVariant(
+            unit=unit,
+            materialization=materialization,
+            rule=rule,
+            variant=variant or None,
+        )
+    return ReadResultInclusion(
+        unit=unit, materialization=materialization, included=included
+    )

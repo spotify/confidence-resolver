@@ -4,13 +4,13 @@ import threading
 from typing import Dict, List, Optional, Set, Tuple
 
 from confidence.materialization import (
-    InclusionReadOp,
-    InclusionReadResult,
+    ReadOpInclusion,
+    ReadResultInclusion,
     ReadOp,
     ReadResult,
-    VariantReadOp,
-    VariantReadResult,
-    VariantWriteOp,
+    ReadOpVariant,
+    ReadResultVariant,
+    WriteOpVariant,
 )
 
 
@@ -23,25 +23,34 @@ class InMemoryStore:
         self._lock = threading.Lock()
         self.inclusions = set(inclusions or ())
         self.variants = dict(variants or {})
-        self.writes: List[VariantWriteOp] = []
+        self.writes: List[WriteOpVariant] = []
 
     def read(self, ops: List[ReadOp]) -> List[ReadResult]:
         out: List[ReadResult] = []
         with self._lock:
             for op in ops:
-                if isinstance(op, VariantReadOp):
+                if isinstance(op, ReadOpVariant):
                     v = self.variants.get((op.unit, op.materialization, op.rule))
                     out.append(
-                        VariantReadResult(op.unit, op.materialization, op.rule, v)
+                        ReadResultVariant(
+                            unit=op.unit,
+                            materialization=op.materialization,
+                            rule=op.rule,
+                            variant=v,
+                        )
                     )
-                elif isinstance(op, InclusionReadOp):
+                elif isinstance(op, ReadOpInclusion):
                     included = (op.unit, op.materialization) in self.inclusions
                     out.append(
-                        InclusionReadResult(op.unit, op.materialization, included)
+                        ReadResultInclusion(
+                            unit=op.unit,
+                            materialization=op.materialization,
+                            included=included,
+                        )
                     )
         return out
 
-    def write(self, ops: List[VariantWriteOp]) -> None:
+    def write(self, ops: List[WriteOpVariant]) -> None:
         with self._lock:
             for op in ops:
                 self.writes.append(op)

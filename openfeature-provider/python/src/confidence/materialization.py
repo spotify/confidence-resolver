@@ -13,7 +13,7 @@ from confidence.proto.confidence.flags.wasm.v1 import api_pb2
 
 
 @dataclass
-class VariantReadOp:
+class ReadOpVariant:
     """Query operation to retrieve the variant assignment for a unit and rule.
 
     Used for sticky assignments to fetch the previously assigned variant.
@@ -24,13 +24,13 @@ class VariantReadOp:
         rule: The targeting rule identifier
     """
 
-    unit: str
     materialization: str
+    unit: str
     rule: str
 
 
 @dataclass
-class VariantReadResult:
+class ReadResultVariant:
     """Result containing the variant assignment for a unit and rule.
 
     Used for sticky assignments - returns the previously assigned variant for a
@@ -43,14 +43,14 @@ class VariantReadResult:
         variant: The assigned variant name, or None if no assignment exists
     """
 
-    unit: str
     materialization: str
+    unit: str
     rule: str
     variant: Optional[str] = None
 
 
 @dataclass
-class VariantWriteOp:
+class WriteOpVariant:
     """A variant assignment write operation.
 
     Used to store sticky variant assignments, recording which variant a unit
@@ -63,14 +63,14 @@ class VariantWriteOp:
         variant: The assigned variant name
     """
 
-    unit: str
     materialization: str
+    unit: str
     rule: str
     variant: str
 
 
 @dataclass
-class InclusionReadOp:
+class ReadOpInclusion:
     """Query operation to check if a unit is included in a materialized segment.
 
     Used for custom targeting via materialized segments - checks if a unit
@@ -81,12 +81,12 @@ class InclusionReadOp:
         materialization: The materialization context identifier
     """
 
-    unit: str
     materialization: str
+    unit: str
 
 
 @dataclass
-class InclusionReadResult:
+class ReadResultInclusion:
     """Result containing whether a unit is included in a materialized segment.
 
     Attributes:
@@ -95,8 +95,8 @@ class InclusionReadResult:
         included: Whether the unit is included in the segment
     """
 
-    unit: str
     materialization: str
+    unit: str
     included: bool
 
 
@@ -115,8 +115,8 @@ class MaterializationNotSupportedError(Exception):
 
 
 # Type aliases for read operations and results
-ReadOp = Union[VariantReadOp, InclusionReadOp]
-ReadResult = Union[VariantReadResult, InclusionReadResult]
+ReadOp = Union[ReadOpVariant, ReadOpInclusion]
+ReadResult = Union[ReadResultVariant, ReadResultInclusion]
 
 
 class MaterializationStore(Protocol):
@@ -137,17 +137,17 @@ class MaterializationStore(Protocol):
 
         Args:
             ops: The list of read operations to perform
-                (VariantReadOp or InclusionReadOp)
+                (ReadOpVariant or ReadOpInclusion)
 
         Returns:
-            The read results (VariantReadResult or InclusionReadResult)
+            The read results (ReadResultVariant or ReadResultInclusion)
 
         Raises:
             MaterializationNotSupportedError: If the store doesn't support reads
         """
         ...
 
-    def write(self, ops: List[VariantWriteOp]) -> None:
+    def write(self, ops: List[WriteOpVariant]) -> None:
         """Perform a batch write of materialization data.
 
         Args:
@@ -177,7 +177,7 @@ class UnsupportedMaterializationStore:
         """
         raise MaterializationNotSupportedError("materialization read not supported")
 
-    def write(self, ops: List[VariantWriteOp]) -> None:
+    def write(self, ops: List[WriteOpVariant]) -> None:
         """Write always raises MaterializationNotSupportedError.
 
         Args:
@@ -203,14 +203,14 @@ class StoreAdapter:
         self, requested: List[api_pb2.Materialization.Record]
     ) -> List[api_pb2.Materialization.Record]:
         ops: List[ReadOp] = [
-            VariantReadOp(r.unit, r.materialization, r.rule)
+            ReadOpVariant(unit=r.unit, materialization=r.materialization, rule=r.rule)
             if r.rule
-            else InclusionReadOp(r.unit, r.materialization)
+            else ReadOpInclusion(unit=r.unit, materialization=r.materialization)
             for r in requested
         ]
         records = []
         for res in self.store.read(ops):
-            if isinstance(res, VariantReadResult):
+            if isinstance(res, ReadResultVariant):
                 if res.variant:
                     records.append(
                         api_pb2.Materialization.Record(
@@ -231,7 +231,12 @@ class StoreAdapter:
     def write(self, assignments: List[api_pb2.Materialization.Record]) -> None:
         self.store.write(
             [
-                VariantWriteOp(r.unit, r.materialization, r.rule, r.variant)
+                WriteOpVariant(
+                    unit=r.unit,
+                    materialization=r.materialization,
+                    rule=r.rule,
+                    variant=r.variant,
+                )
                 for r in assignments
             ]
         )

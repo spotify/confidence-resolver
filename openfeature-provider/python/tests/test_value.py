@@ -79,9 +79,39 @@ def test_float_kind_accepts_an_int_default():
     )
 
 
-def test_object_default_has_no_schema_and_rejects_bad_values():
-    value, schema = encode_default({"a": 1}, Kind.OBJECT)
-    assert schema is None and value.struct_value.fields["a"].number_value == 1
+def test_object_default_schema_is_inferred_recursively():
+    default = {"b": True, "s": "x", "i": 1, "f": 1.5, "n": {"label": "l"}}
+    value, schema = encode_default(default, Kind.OBJECT)
+    assert value.struct_value.fields["i"].number_value == 1
+    fields = schema.struct_schema.schema
+    kinds = {k: v.WhichOneof("schema_type") for k, v in fields.items()}
+    assert kinds == {
+        "b": "bool_schema",
+        "s": "string_schema",
+        "i": "int_schema",
+        "f": "double_schema",
+        "n": "struct_schema",
+    }
+    assert fields["n"].struct_schema.schema["label"].WhichOneof("schema_type") == (
+        "string_schema"
+    )
+
+
+@pytest.mark.parametrize(
+    "default", [{}, {"a": None}, {"a": [1]}, {"a": {"b": None}}, {"a": {}}]
+)
+def test_object_default_that_cannot_be_described_sends_no_schema(default):
+    _, schema = encode_default(default, Kind.OBJECT)
+    assert schema is None
+
+
+@pytest.mark.parametrize("default", [[1, 2], "x", None, 1])
+def test_object_default_must_be_a_dict(default):
+    with pytest.raises(TypeMismatchError):
+        encode_default(default, Kind.OBJECT)
+
+
+def test_object_default_with_unencodable_value_is_a_type_mismatch():
     with pytest.raises(TypeMismatchError):
         encode_default({"a": object()}, Kind.OBJECT)
 

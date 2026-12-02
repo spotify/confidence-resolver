@@ -2,16 +2,16 @@
 
 from confidence.config import ExposureMode, ProviderConfig
 from confidence.materialization import (
-    InclusionReadOp,
-    InclusionReadResult,
+    ReadOpInclusion,
+    ReadResultInclusion,
     MaterializationNotSupportedError,
     MaterializationStore,
     ReadOp,
     ReadResult,
     UnsupportedMaterializationStore,
-    VariantReadOp,
-    VariantReadResult,
-    VariantWriteOp,
+    ReadOpVariant,
+    ReadResultVariant,
+    WriteOpVariant,
 )
 from confidence.provider import ConfidenceProvider
 from confidence.remote_materialization_store import RemoteMaterializationStore
@@ -27,10 +27,10 @@ __all__ = [
     "UnsupportedMaterializationStore",
     "RemoteMaterializationStore",
     "ReadOp",
-    "VariantReadOp",
-    "InclusionReadOp",
+    "ReadOpVariant",
+    "ReadOpInclusion",
     "ReadResult",
-    "VariantReadResult",
-    "InclusionReadResult",
-    "VariantWriteOp",
+    "ReadResultVariant",
+    "ReadResultInclusion",
+    "WriteOpVariant",
 ]

@@ -148,18 +148,18 @@ ProviderConfig(use_remote_materialization_store=True)
 
 ```python
 from confidence import (
-    InclusionReadOp, InclusionReadResult, VariantReadOp, VariantReadResult, VariantWriteOp,
+    ReadOpInclusion, ReadResultInclusion, ReadOpVariant, ReadResultVariant, WriteOpVariant,
 )
 
 class MyStore:
-    def read(self, ops):  # list[VariantReadOp | InclusionReadOp] -> list[ReadResult]
+    def read(self, ops):  # list[ReadOpVariant | ReadOpInclusion] -> list[ReadResult]
         ...
 
-    def write(self, ops):  # list[VariantWriteOp] -> None
+    def write(self, ops):  # list[WriteOpVariant] -> None
         ...
 ```
 
-A `VariantReadResult` with `variant=None` (or empty) means no assignment. Writes are
+A `ReadResultVariant` with `variant=None` (or empty) means no assignment. Writes are
 fire-and-forget on a background thread: a slow or failing store never delays an evaluation.
 Raise `MaterializationNotSupportedError` from a method you don't support.
 
@@ -181,6 +181,18 @@ and releases the flag module. Always shut down before the process exits, or buff
 - **One module instance, behind a lock.** There is no `instances` option. Calls into the module
   are serialized, which is as fast as a pool under the GIL.
 - **No interpreter option.** wasmtime-py always compiles to native code.
+- **Dedupe history is copied, not shared.** Go and Java keep one dedupe filter for the provider's
+  lifetime. A wasmtime memory belongs to one Store, so Python copies the filter into the new module
+  generation on a swap. Entries written while the old generation drains are lost, and a generation
+  rebuilt after a trap starts empty, so a few duplicate exposures can occur around those events.
+- **Redirects are never followed** on any request to Confidence, including the module download.
+- **Defaults are type-checked in Python terms.** Integers must fit in 64 bits, a `None` default for a
+  typed flag is a `TYPE_MISMATCH`, and an object default must be a `dict` (a list is a
+  `TYPE_MISMATCH`). The schema sent to the module is inferred from a dict default (bool, str, int,
+  float, nested dicts); a default that can't be described (empty, or holding `None` or a list) is
+  evaluated without one.
+- **Store writes** run on one background thread; at most 64 batches wait, and further ones are
+  dropped with a warning. The hosted store's timeouts (2 s reads, 5 s writes) aren't configurable.
 - No direct `resolve()` / `apply_flags()` and no Prometheus metrics yet.
 
 ## License

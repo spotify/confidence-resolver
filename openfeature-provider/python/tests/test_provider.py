@@ -296,12 +296,12 @@ def test_public_api_is_exactly_the_documented_surface():
             "UnsupportedMaterializationStore",
             "RemoteMaterializationStore",
             "ReadOp",
-            "VariantReadOp",
-            "InclusionReadOp",
+            "ReadOpVariant",
+            "ReadOpInclusion",
             "ReadResult",
-            "VariantReadResult",
-            "InclusionReadResult",
-            "VariantWriteOp",
+            "ReadResultVariant",
+            "ReadResultInclusion",
+            "WriteOpVariant",
         ]
     )
 
@@ -340,3 +340,37 @@ async def test_async_evaluation_runs_off_the_event_loop_thread(provider):
         asyncio.sleep(0),
     )
     assert seen and seen[0] != loop_thread
+
+
+def test_object_default_schema_lets_the_module_type_check_fields(provider):
+    default = {"enabled": False, "message": "", "count": 0, "ratio": 0.0}
+    d = provider.resolve_object_details("plain", default, USER)
+    assert d.error_code is None and d.value["count"] == 42.0
+    wrong = {"enabled": "no"}  # the flag's field is a bool
+    d = provider.resolve_object_details("plain", wrong, USER)
+    assert d.error_code == ErrorCode.TYPE_MISMATCH and d.value == wrong
+
+
+def test_list_default_for_an_object_is_a_type_mismatch(provider):
+    d = provider.resolve_object_details("plain", [1], USER)  # type: ignore[arg-type]
+    assert d.error_code == ErrorCode.TYPE_MISMATCH
+
+
+def test_pending_store_writes_are_bounded(backend, caplog):
+    release = threading.Event()
+
+    class Slow(InMemoryStore):
+        def write(self, ops):
+            release.wait(10)
+
+    p = make_provider(backend, materialization_store=Slow())
+    rec = api_pb2.Materialization.Record(
+        unit="u", materialization="m", rule="r", variant="v"
+    )
+    with caplog.at_level(logging.WARNING, logger="confidence-test"):
+        for _ in range(70):
+            p._submit_writes([rec])
+    assert len(p._pending_writes) == 64
+    assert any("write dropped" in r.getMessage() for r in caplog.records)
+    release.set()
+    p.shutdown()

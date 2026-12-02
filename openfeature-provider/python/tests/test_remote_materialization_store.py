@@ -2,11 +2,11 @@ import httpx
 import pytest
 
 from confidence.materialization import (
-    InclusionReadOp,
-    InclusionReadResult,
-    VariantReadOp,
-    VariantReadResult,
-    VariantWriteOp,
+    ReadOpInclusion,
+    ReadResultInclusion,
+    ReadOpVariant,
+    ReadResultVariant,
+    WriteOpVariant,
 )
 from confidence.remote_materialization_store import RemoteMaterializationStore
 
@@ -49,14 +49,18 @@ def test_inclusion_read_wire_format():
             ),
         )
 
-    res = store_with(handler).read([InclusionReadOp("user-a", "m")])
+    res = store_with(handler).read(
+        [ReadOpInclusion(unit="user-a", materialization="m")]
+    )
     assert seen["path"] == "/v1/materialization:readMaterializedOperations"
     assert seen["auth"] == "ClientSecret sec"
     assert seen["type"] == "application/x-protobuf"
     assert seen["body"] == bytes(
         [0x1A, 0x0D, 0x12, 0x0B, 0x0A, 0x06, *b"user-a", 0x12, 0x01, *b"m"]
     )
-    assert res == [InclusionReadResult("user-a", "m", True)]
+    assert res == [
+        ReadResultInclusion(unit="user-a", materialization="m", included=True)
+    ]
 
 
 def test_variant_read_round_trip():
@@ -70,12 +74,16 @@ def test_variant_read_round_trip():
             200, content=bytes([0x0A, len(inner) + 2, 0x0A, len(inner)]) + inner
         )
 
-    res = store_with(handler).read([VariantReadOp("u", "m", "r")])
+    res = store_with(handler).read(
+        [ReadOpVariant(unit="u", materialization="m", rule="r")]
+    )
     # ops[0].variant_read_op{unit, mat, rule}
     assert seen["body"] == bytes(
         [0x1A, 0x0B, 0x0A, 0x09, 0x0A, 1, *b"u", 0x12, 1, *b"m", 0x1A, 1, *b"r"]
     )
-    assert res == [VariantReadResult("u", "m", "r", "v")]
+    assert res == [
+        ReadResultVariant(unit="u", materialization="m", rule="r", variant="v")
+    ]
 
 
 def test_empty_variant_means_no_assignment():
@@ -85,8 +93,12 @@ def test_empty_variant_means_no_assignment():
             200, content=bytes([0x0A, len(inner) + 2, 0x0A, len(inner)]) + inner
         )
 
-    res = store_with(handler).read([VariantReadOp("u", "m", "r")])
-    assert res == [VariantReadResult("u", "m", "r", None)]
+    res = store_with(handler).read(
+        [ReadOpVariant(unit="u", materialization="m", rule="r")]
+    )
+    assert res == [
+        ReadResultVariant(unit="u", materialization="m", rule="r", variant=None)
+    ]
 
 
 def test_empty_read_makes_no_request():
@@ -103,7 +115,9 @@ def test_write_wire_format():
         seen.update(path=req.url.path, body=req.content)
         return httpx.Response(200)
 
-    store_with(handler).write([VariantWriteOp("u", "m", "r", "v")])
+    store_with(handler).write(
+        [WriteOpVariant(unit="u", materialization="m", rule="r", variant="v")]
+    )
     assert seen["path"] == "/v1/materialization:writeMaterializedOperations"
     assert seen["body"] == bytes(
         [0x0A, 0x0C, 0x0A, 1, *b"u", 0x12, 1, *b"m", 0x1A, 1, *b"r", 0x22, 1, *b"v"]
@@ -112,11 +126,13 @@ def test_write_wire_format():
 
 def test_http_error_and_malformed_response_raise_without_the_secret():
     with pytest.raises(RuntimeError) as e:
-        store_with(lambda r: httpx.Response(503)).read([InclusionReadOp("u", "m")])
+        store_with(lambda r: httpx.Response(503)).read(
+            [ReadOpInclusion(unit="u", materialization="m")]
+        )
     assert "503" in str(e.value) and "sec" not in str(e.value).replace("HTTP", "")
     with pytest.raises(RuntimeError, match="malformed"):
         store_with(lambda r: httpx.Response(200, content=b"\x0a\xff")).read(
-            [InclusionReadOp("u", "m")]
+            [ReadOpInclusion(unit="u", materialization="m")]
         )
 
 
@@ -125,5 +141,7 @@ def test_transport_error_is_wrapped():
         raise httpx.ConnectError("refused: " + str(req.url))
 
     with pytest.raises(RuntimeError) as e:
-        store_with(boom).write([VariantWriteOp("u", "m", "r", "v")])
+        store_with(boom).write(
+            [WriteOpVariant(unit="u", materialization="m", rule="r", variant="v")]
+        )
     assert "refused" not in str(e.value)

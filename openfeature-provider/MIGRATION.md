@@ -84,6 +84,11 @@ Python is a breaking rewrite. Install release candidates with `pip install --pre
   [Initialization at startup](python/README.md#initialization-at-startup).
 - **`track()` is not supported yet**: it logs a warning once and does nothing.
 - **`SnapshotConfig` and `get_prometheus_metrics` are removed.**
+- **Store operation types are renamed** to match Go (`VariantReadOp` -> `ReadOpVariant`,
+  `InclusionReadOp` -> `ReadOpInclusion`, `VariantReadResult` -> `ReadResultVariant`,
+  `InclusionReadResult` -> `ReadResultInclusion`, `VariantWriteOp` -> `WriteOpVariant`), and their
+  fields now start with `materialization`, then `unit`, as in Go and Java. Build them with keyword
+  arguments.
 - **The remote materialization store speaks HTTP** instead of gRPC (`grpcio` is no longer a
   dependency), and takes an `httpx` client instead of a gRPC channel.
 - **Runs the single-threaded flag module** (`OPENFEATURE_ST_1`), with one instance behind a lock;

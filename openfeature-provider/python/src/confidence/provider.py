@@ -46,6 +46,7 @@ T = TypeVar("T")
 
 _CLOSE_TIMEOUT = 10.0
 _WRITE_DRAIN_TIMEOUT = 5.0
+_MAX_PENDING_WRITES = 64
 
 _ResolveReason = resolver_pb.ResolveReason
 _REASONS = {
@@ -131,8 +132,8 @@ class ConfidenceProvider(AbstractProvider):
                 max_memory_bytes=int(_positive(cfg.max_memory_bytes, 64 << 20)),
                 exposure_mode=cfg.exposure_mode,
                 poll_interval=_positive(cfg.state_poll_interval, 10.0),
-                flush_interval=cfg._flush_interval or 30.0,
-                retry_interval=cfg._retry_interval or 1.0,
+                flush_interval=_positive(cfg._flush_interval or 0.0, 30.0),
+                retry_interval=_positive(cfg._retry_interval or 0.0, 1.0),
                 logger=self._logger,
                 on_ready=self._on_ready,
             )
@@ -380,6 +381,9 @@ class ConfidenceProvider(AbstractProvider):
     def _submit_writes(self, writes: Sequence[Any]) -> None:
         """Writes are fire-and-forget: a slow or failing store never fails or delays a resolve."""
         if not writes:
+            return
+        if len(self._pending_writes) >= _MAX_PENDING_WRITES:
+            self._logger.warning("materialization write dropped: store is too slow")
             return
         batch = list(writes)
         try:

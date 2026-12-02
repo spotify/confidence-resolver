@@ -99,8 +99,10 @@ def encode_default(
 ) -> Tuple[struct_pb2.Value, Optional[types_pb2.FlagSchema]]:
     """Returns the default as a Value and the schema of its type (None for objects)."""
     if kind is Kind.OBJECT:
+        if not isinstance(default, Mapping):
+            raise TypeMismatchError("default value is not an object")
         try:
-            return to_value(default), None
+            return to_value(default), _struct_schema(default)
         except InvalidContextError as e:
             raise TypeMismatchError(f"default value: {e}") from None
     schema = types_pb2.FlagSchema()
@@ -130,6 +132,30 @@ def encode_default(
         schema.double_schema.SetInParent()
         return struct_pb2.Value(number_value=float(default)), schema
     raise TypeMismatchError(f"default value is not a {kind.value}")
+
+
+def _struct_schema(value: Mapping[str, Any]) -> Optional[types_pb2.FlagSchema]:
+    """Infers the schema of a dict default, like Go's struct defaults.
+
+    Returns None when it can't be described (empty, or a None or list value anywhere), so
+    the module then evaluates without a schema.
+    """
+    schema = types_pb2.FlagSchema()
+    fields = schema.struct_schema.schema
+    for name, v in value.items():
+        if isinstance(v, bool):
+            fields[name].bool_schema.SetInParent()
+        elif isinstance(v, str):
+            fields[name].string_schema.SetInParent()
+        elif isinstance(v, int):
+            fields[name].int_schema.SetInParent()
+        elif isinstance(v, float):
+            fields[name].double_schema.SetInParent()
+        elif isinstance(v, Mapping) and (nested := _struct_schema(v)) is not None:
+            fields[name].CopyFrom(nested)
+        else:
+            return None
+    return schema if fields else None
 
 
 def decode(value: struct_pb2.Value, kind: Kind, default: Any) -> Any:

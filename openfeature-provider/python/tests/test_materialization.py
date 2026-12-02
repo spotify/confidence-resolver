@@ -5,9 +5,9 @@ from confidence.materialization import (
     MaterializationStore,
     StoreAdapter,
     UnsupportedMaterializationStore,
-    VariantReadOp,
-    VariantReadResult,
-    VariantWriteOp,
+    ReadOpVariant,
+    ReadResultVariant,
+    WriteOpVariant,
 )
 from confidence.proto.confidence.flags.wasm.v1 import api_pb2
 from tests.testutil.memory_store import InMemoryStore
@@ -18,9 +18,11 @@ Record = api_pb2.Materialization.Record
 def test_unsupported_store_raises_on_read_and_write():
     store = UnsupportedMaterializationStore()
     with pytest.raises(MaterializationNotSupportedError):
-        store.read([VariantReadOp("u", "m", "r")])
+        store.read([ReadOpVariant(unit="u", materialization="m", rule="r")])
     with pytest.raises(MaterializationNotSupportedError):
-        store.write([VariantWriteOp("u", "m", "r", "v")])
+        store.write(
+            [WriteOpVariant(unit="u", materialization="m", rule="r", variant="v")]
+        )
 
 
 def test_stores_satisfy_the_protocol():
@@ -32,7 +34,7 @@ def test_stores_satisfy_the_protocol():
 
 
 def test_variant_result_without_variant_is_none():
-    assert VariantReadResult("u", "m", "r").variant is None
+    assert ReadResultVariant(unit="u", materialization="m", rule="r").variant is None
 
 
 def test_adapter_reads_variants_and_inclusions_by_rule_presence():
@@ -65,4 +67,6 @@ def test_adapter_writes_variant_ops():
     StoreAdapter(store).write(
         [Record(unit="u", materialization="mat", rule="rule", variant="v")]
     )
-    assert store.writes == [VariantWriteOp("u", "mat", "rule", "v")]
+    assert store.writes == [
+        WriteOpVariant(unit="u", materialization="mat", rule="rule", variant="v")
+    ]
