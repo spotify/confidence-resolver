@@ -84,6 +84,9 @@ Python is a breaking rewrite. Install release candidates with `pip install --pre
   [Initialization at startup](python/README.md#initialization-at-startup).
 - **`track()` is not supported yet**: it logs a warning once and does nothing.
 - **`SnapshotConfig` and `get_prometheus_metrics` are removed.**
+- **Defaults are checked.** 0.15 never type-checked object defaults. In 0.16 a list default for an
+  object evaluation and a `None` default for a typed flag are a `TYPE_MISMATCH`, and a `dict` default
+  sends an inferred schema, so the module type-checks its fields.
 - **Store operation types are renamed** to match Go (`VariantReadOp` -> `ReadOpVariant`,
   `InclusionReadOp` -> `ReadOpInclusion`, `VariantReadResult` -> `ReadResultVariant`,
   `InclusionReadResult` -> `ReadResultInclusion`, `VariantWriteOp` -> `WriteOpVariant`), and their

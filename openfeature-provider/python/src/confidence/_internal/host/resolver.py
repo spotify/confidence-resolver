@@ -313,6 +313,7 @@ class Resolver:
             response = None
             if want_response:
                 response = resolver_types_pb.ResolveFlagsResponse.FromString(e.response)
+            # Go ignores a failure here; either way the call poisoned the instance.
             if self._latency is not None:
                 micros = (time.perf_counter_ns() - started) // 1000
                 self._call(self._latency, e.client_index, micros)

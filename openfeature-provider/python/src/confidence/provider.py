@@ -157,6 +157,8 @@ class ConfidenceProvider(AbstractProvider):
             raise ProviderFatalError(str(e)) from None
         except TimeoutError as e:
             raise GeneralError(str(e)) from None
+        except engine_mod.ClosedError as e:
+            raise ProviderFatalError(str(e)) from None
 
     def shutdown(self) -> None:
         """Flushes buffered flag logs and releases the module. Idempotent."""
@@ -171,10 +173,13 @@ class ConfidenceProvider(AbstractProvider):
             closed_in_time = False
             self._logger.warning("provider shutdown: %s", e)
         self._writer.shutdown(wait=False)
-        concurrent.futures.wait(list(self._pending_writes), _WRITE_DRAIN_TIMEOUT)
+        _, writing = concurrent.futures.wait(
+            list(self._pending_writes), _WRITE_DRAIN_TIMEOUT
+        )
         # After a timeout the engine finishes closing in the background and still needs the
-        # client to ship the last logs, so leave it to be garbage collected.
-        if closed_in_time:
+        # client to ship the last logs, and a running write may still use the store's client,
+        # so leave it to be garbage collected.
+        if closed_in_time and not writing:
             if self._owned_store is not None:
                 self._owned_store.close()
             if self._owns_http_client:

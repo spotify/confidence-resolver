@@ -399,3 +399,26 @@ def test_close_with_a_slow_poll_still_flushes_logs(
     finally:
         gate.set()
     assert [b.token for b in backend.batches()] == ["tok-1"]
+
+
+def test_close_during_a_swap_still_flushes_the_old_generation(
+    backend, make, basic_st_wasm, flag_request, monkeypatch
+):
+    backend.publish(basic_st_wasm, "tok-0", '"v0"')
+    e = make()
+    e.start(1)
+    evaluate(e, flag_request, "u0")  # buffered in generation 0, flushed when it retires
+    published, release = threading.Event(), threading.Event()
+    accept = e._fetcher.accept
+
+    def slow_accept(etag):
+        published.set()  # generation 1 is current, generation 0 not yet being retired
+        release.wait(5)
+        accept(etag)
+
+    monkeypatch.setattr(e._fetcher, "accept", slow_accept)
+    backend.publish(basic_st_wasm, "tok-1", '"v1"')
+    assert published.wait(5)
+    threading.Timer(0.3, release.set).start()
+    e.close(5)
+    assert assigned(backend, "tok-0") == 1

@@ -410,6 +410,10 @@ class Engine:
                     except PoisonedError:
                         pass
                 self._current = g
+                if old is not None:
+                    # Counted under the lock, so a close() that follows waits for this
+                    # retirement instead of closing the shipper under its final flush.
+                    self._count_retirement()
                 if not self._ready:
                     self._ready = True
                     notify = not self._starting
@@ -425,13 +429,16 @@ class Engine:
             except Exception as e:
                 self._log.warning("on_ready callback failed: %s", e)
         if old is not None:
-            self._retire(old)
+            self._thread(self._retire_now, "confidence-retire", old)
+
+    def _count_retirement(self) -> None:
+        with self._retiring:
+            self._retirements += 1
 
     def _retire(self, g: _Generation) -> None:
         """Drains g (already unpublished) on a provider-owned thread, then closes it, which
         flushes its logs unless it is poisoned."""
-        with self._retiring:
-            self._retirements += 1
+        self._count_retirement()
         self._thread(self._retire_now, "confidence-retire", g)
 
     def _retire_now(self, g: _Generation) -> None:

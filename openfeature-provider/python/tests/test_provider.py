@@ -374,3 +374,10 @@ def test_pending_store_writes_are_bounded(backend, caplog):
     assert any("write dropped" in r.getMessage() for r in caplog.records)
     release.set()
     p.shutdown()
+
+
+def test_initialize_after_shutdown_is_fatal(backend):
+    p = make_provider(backend)
+    p.shutdown()
+    with pytest.raises(ProviderFatalError):
+        p.initialize(EvaluationContext())

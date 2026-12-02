@@ -19,8 +19,8 @@ class ReadOpVariant:
     Used for sticky assignments to fetch the previously assigned variant.
 
     Attributes:
-        unit: The entity identifier (user ID, session ID, etc.)
         materialization: The materialization context identifier
+        unit: The entity identifier (user ID, session ID, etc.)
         rule: The targeting rule identifier
     """
 
@@ -37,8 +37,8 @@ class ReadResultVariant:
     unit and targeting rule combination.
 
     Attributes:
-        unit: The entity identifier (user ID, session ID, etc.)
         materialization: The materialization context identifier
+        unit: The entity identifier (user ID, session ID, etc.)
         rule: The targeting rule identifier
         variant: The assigned variant name, or None if no assignment exists
     """
@@ -57,8 +57,8 @@ class WriteOpVariant:
     (user, session, etc.) should receive for a specific targeting rule.
 
     Attributes:
-        unit: The entity identifier (user ID, session ID, etc.)
         materialization: The materialization context identifier
+        unit: The entity identifier (user ID, session ID, etc.)
         rule: The targeting rule identifier
         variant: The assigned variant name
     """
@@ -77,8 +77,8 @@ class ReadOpInclusion:
     is part of a precomputed set of identifiers.
 
     Attributes:
-        unit: The entity identifier (user ID, session ID, etc.)
         materialization: The materialization context identifier
+        unit: The entity identifier (user ID, session ID, etc.)
     """
 
     materialization: str
@@ -90,8 +90,8 @@ class ReadResultInclusion:
     """Result containing whether a unit is included in a materialized segment.
 
     Attributes:
-        unit: The entity identifier (user ID, session ID, etc.)
         materialization: The materialization context identifier
+        unit: The entity identifier (user ID, session ID, etc.)
         included: Whether the unit is included in the segment
     """
 

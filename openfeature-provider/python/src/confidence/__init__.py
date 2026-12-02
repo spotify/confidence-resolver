@@ -2,15 +2,15 @@
 
 from confidence.config import ExposureMode, ProviderConfig
 from confidence.materialization import (
-    ReadOpInclusion,
-    ReadResultInclusion,
     MaterializationNotSupportedError,
     MaterializationStore,
     ReadOp,
-    ReadResult,
-    UnsupportedMaterializationStore,
+    ReadOpInclusion,
     ReadOpVariant,
+    ReadResult,
+    ReadResultInclusion,
     ReadResultVariant,
+    UnsupportedMaterializationStore,
     WriteOpVariant,
 )
 from confidence.provider import ConfidenceProvider
