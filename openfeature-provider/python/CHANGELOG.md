@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.16.0-rc1](https://github.com/spotify/confidence-resolver/compare/openfeature-provider-python-v0.16.0-rc0...openfeature-provider-python-v0.16.0-rc1) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **python:** the Python provider on state-to-wasm flag modules ([#729](https://github.com/spotify/confidence-resolver/issues/729))
+* release candidates of rewritten providers from next
+
+### Features
+
+* **python:** the Python provider on state-to-wasm flag modules ([#729](https://github.com/spotify/confidence-resolver/issues/729)) ([fe92d4a](https://github.com/spotify/confidence-resolver/commit/fe92d4a45f959d415e139c6fbf41ecd21123ade3))
+
+
+### Documentation
+
+* describe next and mark unported providers as reference ([2feda42](https://github.com/spotify/confidence-resolver/commit/2feda420202d4f148d6576e291d025b676f4b05b))
+
+
+### Continuous Integration
+
+* release candidates of rewritten providers from next ([ea2f3f3](https://github.com/spotify/confidence-resolver/commit/ea2f3f3dc224170b1f7f9a3199d72fa0947b38a1))
+
 ## [0.15.4](https://github.com/spotify/confidence-resolver/compare/openfeature-provider-python-v0.15.3...openfeature-provider-python-v0.15.4) (2026-11-09)
 
 
