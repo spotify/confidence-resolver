@@ -22,7 +22,6 @@ class TestFlagLogging:
         provider = ConfidenceProvider(
             client_secret=E2E_CLIENT_SECRET,
             encryption_key=os.environ["CONFIDENCE_CLIENT_ENCRYPTION_KEY"],
-            log_poll_interval=1.0,  # Short interval for testing
         )
 
         try:
@@ -54,7 +53,6 @@ class TestFlagLogging:
         provider = ConfidenceProvider(
             client_secret=E2E_CLIENT_SECRET,
             encryption_key=os.environ["CONFIDENCE_CLIENT_ENCRYPTION_KEY"],
-            log_poll_interval=1.0,  # Short interval for testing
         )
 
         try:
@@ -100,7 +98,6 @@ class TestAssignmentLogging:
         provider = ConfidenceProvider(
             client_secret=E2E_CLIENT_SECRET,
             encryption_key=os.environ["CONFIDENCE_CLIENT_ENCRYPTION_KEY"],
-            assign_poll_interval=0.1,  # Fast assignment polling
         )
 
         try:

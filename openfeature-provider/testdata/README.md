@@ -4,8 +4,9 @@ Resolver states, and the state-to-wasm modules compiled from them, shared by eve
 
 - `states/*.json`: purpose-built `ResolverState`s (proto3 JSON).
 - `modules/*.wasm`: modules compiled from the state of the same name. They are committed, so the tests
-  need no compiler. `<state>.wasm` is the threaded variant; `<state>-st.wasm` is the single-threaded
-  variant, for hosts without threads (the Cloudflare Worker).
+  need no compiler. `<state>.wasm` is the threaded variant (`OPENFEATURE_MT_1`); `<state>-st.wasm` is the
+  single-threaded variant (`OPENFEATURE_ST_1`), for hosts without threads or shared memory (the
+  Cloudflare Worker, the Python provider).
 
 | State | Covers |
 |-------|--------|

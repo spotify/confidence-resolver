@@ -101,6 +101,49 @@ RUN --mount=type=secret,id=maven_settings \
     mvn -s /run/secrets/maven_settings --batch-mode -DskipTests deploy
 
 # ==============================================================================
+# OpenFeature Provider (Python)
+# ==============================================================================
+FROM python:3.11-slim AS openfeature-provider-python.base
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends make \
+    && rm -rf /var/lib/apt/lists/*
+
+# The repository layout: the Makefile reads ../proto, and the tests read ../testdata.
+WORKDIR /src/openfeature-provider/python
+
+COPY openfeature-provider/proto/ /src/openfeature-provider/proto/
+COPY openfeature-provider/testdata/ /src/openfeature-provider/testdata/
+COPY openfeature-provider/python/pyproject.toml openfeature-provider/python/README.md openfeature-provider/python/Makefile ./
+COPY openfeature-provider/python/src/ ./src/
+COPY openfeature-provider/python/tests/ ./tests/
+
+RUN make install
+# Regenerate the committed protos, so CI runs against what ../proto produces.
+RUN make proto
+
+FROM openfeature-provider-python.base AS openfeature-provider-python.build
+RUN make build
+
+FROM openfeature-provider-python.base AS openfeature-provider-python.test
+RUN make test
+
+FROM openfeature-provider-python.base AS openfeature-provider-python.lint
+RUN make lint
+
+FROM openfeature-provider-python.base AS openfeature-provider-python.test_e2e
+RUN --mount=type=secret,id=confidence_client_secret \
+    --mount=type=secret,id=confidence_client_encryption_key \
+    CONFIDENCE_CLIENT_SECRET=$(cat /run/secrets/confidence_client_secret) \
+    CONFIDENCE_CLIENT_ENCRYPTION_KEY=$(cat /run/secrets/confidence_client_encryption_key) \
+    make test-e2e
+
+# The wheel and sdist, for the release workflow to publish.
+FROM scratch AS openfeature-provider-python.artifact
+COPY --from=openfeature-provider-python.build /src/openfeature-provider/python/dist/*.whl /
+COPY --from=openfeature-provider-python.build /src/openfeature-provider/python/dist/*.tar.gz /
+
+# ==============================================================================
 # Cloudflare resolver (Worker and deployer)
 # ==============================================================================
 # Debian, not Alpine: wrangler's workerd is built for glibc.
@@ -175,6 +218,7 @@ RUN --mount=type=secret,id=confidence_client_secret \
 FROM scratch AS e2e
 COPY --from=openfeature-provider-go.test_e2e /src/openfeature-provider/go/go.mod /markers/test-e2e-openfeature-go
 COPY --from=openfeature-provider-java.test_e2e /src/openfeature-provider/java/pom.xml /markers/test-e2e-openfeature-java
+COPY --from=openfeature-provider-python.test_e2e /src/openfeature-provider/python/pyproject.toml /markers/test-e2e-openfeature-python
 COPY --from=confidence-cloudflare-resolver.test_e2e /src/confidence-cloudflare-resolver/package.json /markers/test-e2e-cloudflare-resolver
 
 # ==============================================================================
@@ -186,6 +230,9 @@ COPY --from=openfeature-provider-go.lint /src/openfeature-provider/go/go.mod /ma
 COPY --from=openfeature-provider-java.build /src/openfeature-provider/java/pom.xml /markers/build-openfeature-java
 COPY --from=openfeature-provider-java.test /src/openfeature-provider/java/pom.xml /markers/test-openfeature-java
 COPY --from=openfeature-provider-java.lint /src/openfeature-provider/java/pom.xml /markers/lint-openfeature-java
+COPY --from=openfeature-provider-python.build /src/openfeature-provider/python/pyproject.toml /markers/build-openfeature-python
+COPY --from=openfeature-provider-python.test /src/openfeature-provider/python/pyproject.toml /markers/test-openfeature-python
+COPY --from=openfeature-provider-python.lint /src/openfeature-provider/python/pyproject.toml /markers/lint-openfeature-python
 COPY --from=confidence-cloudflare-resolver.test /src/confidence-cloudflare-resolver/package.json /markers/test-cloudflare-resolver
 COPY --from=confidence-cloudflare-resolver.lint /src/confidence-cloudflare-resolver/package.json /markers/lint-cloudflare-resolver
 COPY --from=confidence-cloudflare-resolver.deployer_check /src/confidence-cloudflare-resolver/package.json /markers/deployer-check-cloudflare-resolver

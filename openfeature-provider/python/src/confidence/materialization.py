@@ -1,122 +1,110 @@
-"""Materialization store module for Confidence OpenFeature provider.
+"""Materialization store API: sticky assignments and materialized segments.
 
-This module provides storage abstractions for materialization data used in
-flag resolution.
-
-Materializations support two key use cases:
-1. Sticky Assignments: Maintain consistent variant assignments across evaluations
-   even when targeting attributes change.
-2. Custom Targeting via Materialized Segments: Precomputed sets of identifiers from
-   datasets that should be targeted.
+Materializations support two use cases:
+1. Sticky assignments: consistent variant assignments across evaluations, even when targeting
+   attributes change.
+2. Custom targeting via materialized segments: precomputed sets of identifiers.
 """
 
-import logging
 from dataclasses import dataclass
 from typing import List, Optional, Protocol, Union
 
-import grpc
-
-from confidence.proto.confidence.flags.resolver.v1 import (
-    internal_api_pb2,
-    internal_api_pb2_grpc,
-)
-
-logger = logging.getLogger(__name__)
+from confidence.proto.confidence.flags.wasm.v1 import api_pb2
 
 
 @dataclass
-class VariantReadOp:
+class ReadOpVariant:
     """Query operation to retrieve the variant assignment for a unit and rule.
 
     Used for sticky assignments to fetch the previously assigned variant.
 
     Attributes:
-        unit: The entity identifier (user ID, session ID, etc.)
         materialization: The materialization context identifier
+        unit: The entity identifier (user ID, session ID, etc.)
         rule: The targeting rule identifier
     """
 
-    unit: str
     materialization: str
+    unit: str
     rule: str
 
 
 @dataclass
-class VariantReadResult:
+class ReadResultVariant:
     """Result containing the variant assignment for a unit and rule.
 
     Used for sticky assignments - returns the previously assigned variant for a
     unit and targeting rule combination.
 
     Attributes:
-        unit: The entity identifier (user ID, session ID, etc.)
         materialization: The materialization context identifier
+        unit: The entity identifier (user ID, session ID, etc.)
         rule: The targeting rule identifier
         variant: The assigned variant name, or None if no assignment exists
     """
 
-    unit: str
     materialization: str
+    unit: str
     rule: str
     variant: Optional[str] = None
 
 
 @dataclass
-class VariantWriteOp:
+class WriteOpVariant:
     """A variant assignment write operation.
 
     Used to store sticky variant assignments, recording which variant a unit
     (user, session, etc.) should receive for a specific targeting rule.
 
     Attributes:
-        unit: The entity identifier (user ID, session ID, etc.)
         materialization: The materialization context identifier
+        unit: The entity identifier (user ID, session ID, etc.)
         rule: The targeting rule identifier
         variant: The assigned variant name
     """
 
-    unit: str
     materialization: str
+    unit: str
     rule: str
     variant: str
 
 
 @dataclass
-class InclusionReadOp:
+class ReadOpInclusion:
     """Query operation to check if a unit is included in a materialized segment.
 
     Used for custom targeting via materialized segments - checks if a unit
     is part of a precomputed set of identifiers.
 
     Attributes:
-        unit: The entity identifier (user ID, session ID, etc.)
         materialization: The materialization context identifier
+        unit: The entity identifier (user ID, session ID, etc.)
     """
 
-    unit: str
     materialization: str
+    unit: str
 
 
 @dataclass
-class InclusionReadResult:
+class ReadResultInclusion:
     """Result containing whether a unit is included in a materialized segment.
 
     Attributes:
-        unit: The entity identifier (user ID, session ID, etc.)
         materialization: The materialization context identifier
+        unit: The entity identifier (user ID, session ID, etc.)
         included: Whether the unit is included in the segment
     """
 
-    unit: str
     materialization: str
+    unit: str
     included: bool
 
 
 class MaterializationNotSupportedError(Exception):
     """Raised when a MaterializationStore doesn't support the requested operation.
 
-    This triggers the provider to fall back to remote gRPC resolution via the
-    Confidence service, which manages materializations server-side.
+    Flags that need materializations then resolve with a general error, and
+    the default value is returned.
     """
 
     def __init__(
@@ -127,8 +115,8 @@ class MaterializationNotSupportedError(Exception):
 
 
 # Type aliases for read operations and results
-ReadOp = Union[VariantReadOp, InclusionReadOp]
-ReadResult = Union[VariantReadResult, InclusionReadResult]
+ReadOp = Union[ReadOpVariant, ReadOpInclusion]
+ReadResult = Union[ReadResultVariant, ReadResultInclusion]
 
 
 class MaterializationStore(Protocol):
@@ -149,17 +137,17 @@ class MaterializationStore(Protocol):
 
         Args:
             ops: The list of read operations to perform
-                (VariantReadOp or InclusionReadOp)
+                (ReadOpVariant or ReadOpInclusion)
 
         Returns:
-            The read results (VariantReadResult or InclusionReadResult)
+            The read results (ReadResultVariant or ReadResultInclusion)
 
         Raises:
             MaterializationNotSupportedError: If the store doesn't support reads
         """
         ...
 
-    def write(self, ops: List[VariantWriteOp]) -> None:
+    def write(self, ops: List[WriteOpVariant]) -> None:
         """Perform a batch write of materialization data.
 
         Args:
@@ -174,8 +162,8 @@ class MaterializationStore(Protocol):
 class UnsupportedMaterializationStore:
     """A MaterializationStore that always raises MaterializationNotSupportedError.
 
-    This is the default store used by the provider to trigger fallback to remote
-    gRPC resolution when materializations are needed.
+    This is the default store: flags that need materializations fail with a
+    general error until a real store is configured.
     """
 
     def read(self, ops: List[ReadOp]) -> List[ReadResult]:
@@ -189,7 +177,7 @@ class UnsupportedMaterializationStore:
         """
         raise MaterializationNotSupportedError("materialization read not supported")
 
-    def write(self, ops: List[VariantWriteOp]) -> None:
+    def write(self, ops: List[WriteOpVariant]) -> None:
         """Write always raises MaterializationNotSupportedError.
 
         Args:
@@ -201,159 +189,54 @@ class UnsupportedMaterializationStore:
         raise MaterializationNotSupportedError("materialization write not supported")
 
 
-class RemoteMaterializationStore:
-    """A MaterializationStore that stores data remotely via gRPC.
+class StoreAdapter:
+    """Adapts a MaterializationStore to the module's flat records.
 
-    This implementation is useful when you want the Confidence service to manage
-    materialization storage server-side rather than maintaining local state.
+    A record with a rule is a sticky variant read, one without is a segment inclusion read.
+    Absent results mean "no assignment" and "not included"; so does an empty variant.
     """
 
-    GRPC_TARGET = "edge-grpc.spotify.com:443"
+    def __init__(self, store: MaterializationStore) -> None:
+        self.store = store
 
-    def __init__(
-        self,
-        client_secret: str,
-        channel: Optional[grpc.Channel] = None,
-    ) -> None:
-        """Initialize the remote materialization store.
-
-        Args:
-            client_secret: The client secret for authentication
-            channel: Optional gRPC channel. If not provided, a secure channel
-                    will be created to GRPC_TARGET.
-        """
-        self._client_secret = client_secret
-        if channel is None:
-            channel = grpc.secure_channel(
-                self.GRPC_TARGET,
-                grpc.ssl_channel_credentials(),
-            )
-            self._owns_channel = True
-        else:
-            self._owns_channel = False
-        self._channel = channel
-        self._stub = internal_api_pb2_grpc.InternalFlagLoggerServiceStub(channel)  # type: ignore[no-untyped-call]
-
-    def _get_metadata(self) -> List[tuple[str, str]]:
-        """Get the authorization metadata for gRPC calls."""
-        return [("authorization", f"ClientSecret {self._client_secret}")]
-
-    def read(self, ops: List[ReadOp]) -> List[ReadResult]:
-        """Perform a batch read of materialization data from the remote service.
-
-        Args:
-            ops: The list of read operations to perform
-                (VariantReadOp or InclusionReadOp)
-
-        Returns:
-            The read results (VariantReadResult or InclusionReadResult)
-        """
-        if not ops:
-            return []
-
-        # Convert to proto format
-        proto_ops = []
-        for op in ops:
-            proto_op = internal_api_pb2.ReadOp()  # type: ignore[attr-defined]
-            if isinstance(op, VariantReadOp):
-                proto_op.variant_read_op.CopyFrom(
-                    internal_api_pb2.VariantReadOp(  # type: ignore[attr-defined]
-                        unit=op.unit,
-                        materialization=op.materialization,
-                        rule=op.rule,
+    def read(
+        self, requested: List[api_pb2.Materialization.Record]
+    ) -> List[api_pb2.Materialization.Record]:
+        ops: List[ReadOp] = [
+            ReadOpVariant(unit=r.unit, materialization=r.materialization, rule=r.rule)
+            if r.rule
+            else ReadOpInclusion(unit=r.unit, materialization=r.materialization)
+            for r in requested
+        ]
+        records = []
+        for res in self.store.read(ops):
+            if isinstance(res, ReadResultVariant):
+                if res.variant:
+                    records.append(
+                        api_pb2.Materialization.Record(
+                            unit=res.unit,
+                            materialization=res.materialization,
+                            rule=res.rule,
+                            variant=res.variant,
+                        )
+                    )
+            elif res.included:
+                records.append(
+                    api_pb2.Materialization.Record(
+                        unit=res.unit, materialization=res.materialization
                     )
                 )
-            elif isinstance(op, InclusionReadOp):
-                proto_op.inclusion_read_op.CopyFrom(
-                    internal_api_pb2.InclusionReadOp(  # type: ignore[attr-defined]
-                        unit=op.unit,
-                        materialization=op.materialization,
-                    )
-                )
-            proto_ops.append(proto_op)
+        return records
 
-        # Build request
-        request = internal_api_pb2.ReadOperationsRequest(  # type: ignore[attr-defined]
-            ops=proto_ops
+    def write(self, assignments: List[api_pb2.Materialization.Record]) -> None:
+        self.store.write(
+            [
+                WriteOpVariant(
+                    unit=r.unit,
+                    materialization=r.materialization,
+                    rule=r.rule,
+                    variant=r.variant,
+                )
+                for r in assignments
+            ]
         )
-
-        # Call gRPC service
-        try:
-            response = self._stub.ReadMaterializedOperations(
-                request,
-                metadata=self._get_metadata(),
-                timeout=30.0,
-            )
-        except grpc.RpcError as e:
-            logger.error("Failed to read materialized operations: %s", e)
-            raise
-
-        logger.debug("Read %d materialization operations", len(ops))
-
-        # Convert results
-        results: List[ReadResult] = []
-        for proto_result in response.results:
-            if proto_result.HasField("variant_result"):
-                variant_data = proto_result.variant_result
-                results.append(
-                    VariantReadResult(
-                        unit=variant_data.unit,
-                        materialization=variant_data.materialization,
-                        rule=variant_data.rule,
-                        variant=variant_data.variant if variant_data.variant else None,
-                    )
-                )
-            elif proto_result.HasField("inclusion_result"):
-                inclusion_data = proto_result.inclusion_result
-                results.append(
-                    InclusionReadResult(
-                        unit=inclusion_data.unit,
-                        materialization=inclusion_data.materialization,
-                        included=inclusion_data.is_included,
-                    )
-                )
-        return results
-
-    def write(self, ops: List[VariantWriteOp]) -> None:
-        """Perform a batch write of materialization data to the remote service.
-
-        Args:
-            ops: The list of write operations to perform
-        """
-        if not ops:
-            return
-
-        # Convert to proto format
-        proto_ops = []
-        for op in ops:
-            proto_ops.append(
-                internal_api_pb2.VariantData(  # type: ignore[attr-defined]
-                    unit=op.unit,
-                    materialization=op.materialization,
-                    rule=op.rule,
-                    variant=op.variant,
-                )
-            )
-
-        # Build request
-        request = internal_api_pb2.WriteOperationsRequest(  # type: ignore[attr-defined]
-            store_variant_op=proto_ops
-        )
-
-        # Call gRPC service
-        try:
-            self._stub.WriteMaterializedOperations(
-                request,
-                metadata=self._get_metadata(),
-                timeout=30.0,
-            )
-        except grpc.RpcError as e:
-            logger.error("Failed to write materialized operations: %s", e)
-            raise
-
-        logger.debug("Wrote %d materialization operations", len(ops))
-
-    def close(self) -> None:
-        """Close the underlying gRPC channel if owned."""
-        if self._owns_channel:
-            self._channel.close()

@@ -1,24 +1,36 @@
-"""Confidence OpenFeature provider for Python.
+"""Confidence OpenFeature provider for Python, running state-to-wasm flag modules."""
 
-This package provides a local WASM-based flag resolver for Confidence feature flags,
-implementing the OpenFeature provider interface.
-"""
-
-from confidence.version import __version__
-from confidence.provider import ConfidenceProvider, SnapshotConfig
+from confidence.config import ExposureMode, ProviderConfig
 from confidence.materialization import (
-    MaterializationStore,
     MaterializationNotSupportedError,
-    RemoteMaterializationStore,
+    MaterializationStore,
+    ReadOp,
+    ReadOpInclusion,
+    ReadOpVariant,
+    ReadResult,
+    ReadResultInclusion,
+    ReadResultVariant,
     UnsupportedMaterializationStore,
+    WriteOpVariant,
 )
+from confidence.provider import ConfidenceProvider
+from confidence.remote_materialization_store import RemoteMaterializationStore
+from confidence.version import __version__
 
 __all__ = [
     "__version__",
     "ConfidenceProvider",
-    "SnapshotConfig",
+    "ProviderConfig",
+    "ExposureMode",
     "MaterializationStore",
     "MaterializationNotSupportedError",
-    "RemoteMaterializationStore",
     "UnsupportedMaterializationStore",
+    "RemoteMaterializationStore",
+    "ReadOp",
+    "ReadOpVariant",
+    "ReadOpInclusion",
+    "ReadResult",
+    "ReadResultVariant",
+    "ReadResultInclusion",
+    "WriteOpVariant",
 ]

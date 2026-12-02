@@ -25,48 +25,54 @@ _sym_db = _symbol_database.Default()
 from google.protobuf import timestamp_pb2 as google_dot_protobuf_dot_timestamp__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n&confidence/flags/types/v1/target.proto\x12\x19\x63onfidence.flags.types.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xcb\x11\n\tTargeting\x12\x44\n\x08\x63riteria\x18\x01 \x03(\x0b\x32\x32.confidence.flags.types.v1.Targeting.CriteriaEntry\x12\x39\n\nexpression\x18\x02 \x01(\x0b\x32%.confidence.flags.types.v1.Expression\x1a_\n\rCriteriaEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12=\n\x05value\x18\x02 \x01(\x0b\x32..confidence.flags.types.v1.Targeting.Criterion:\x02\x38\x01\x1a\x97\x06\n\tCriterion\x12V\n\tattribute\x18\x01 \x01(\x0b\x32\x41.confidence.flags.types.v1.Targeting.Criterion.AttributeCriterionH\x00\x12R\n\x07segment\x18\x02 \x01(\x0b\x32?.confidence.flags.types.v1.Targeting.Criterion.SegmentCriterionH\x00\x12k\n\x14materialized_segment\x18\x03 \x01(\x0b\x32K.confidence.flags.types.v1.Targeting.Criterion.MaterializedSegmentCriterionH\x00\x1a\x80\x03\n\x12\x41ttributeCriterion\x12\x16\n\x0e\x61ttribute_name\x18\x01 \x01(\t\x12>\n\x07\x65q_rule\x18\x02 \x01(\x0b\x32+.confidence.flags.types.v1.Targeting.EqRuleH\x00\x12@\n\x08set_rule\x18\x03 \x01(\x0b\x32,.confidence.flags.types.v1.Targeting.SetRuleH\x00\x12\x44\n\nrange_rule\x18\x04 \x01(\x0b\x32..confidence.flags.types.v1.Targeting.RangeRuleH\x00\x12@\n\x08\x61ny_rule\x18\x05 \x01(\x0b\x32,.confidence.flags.types.v1.Targeting.AnyRuleH\x00\x12@\n\x08\x61ll_rule\x18\x06 \x01(\x0b\x32,.confidence.flags.types.v1.Targeting.AllRuleH\x00\x42\x06\n\x04rule\x1a#\n\x10SegmentCriterion\x12\x0f\n\x07segment\x18\x01 \x01(\t\x1a<\n\x1cMaterializedSegmentCriterion\x12\x1c\n\x14materialized_segment\x18\x01 \x01(\tB\x0b\n\tcriterion\x1aG\n\x07\x41nyRule\x12<\n\x04rule\x18\x01 \x01(\x0b\x32..confidence.flags.types.v1.Targeting.InnerRule\x1aG\n\x07\x41llRule\x12<\n\x04rule\x18\x01 \x01(\x0b\x32..confidence.flags.types.v1.Targeting.InnerRule\x1a\xdb\x01\n\tInnerRule\x12>\n\x07\x65q_rule\x18\x01 \x01(\x0b\x32+.confidence.flags.types.v1.Targeting.EqRuleH\x00\x12@\n\x08set_rule\x18\x02 \x01(\x0b\x32,.confidence.flags.types.v1.Targeting.SetRuleH\x00\x12\x44\n\nrange_rule\x18\x03 \x01(\x0b\x32..confidence.flags.types.v1.Targeting.RangeRuleH\x00\x42\x06\n\x04rule\x1a\x43\n\x06\x45qRule\x12\x39\n\x05value\x18\x01 \x01(\x0b\x32*.confidence.flags.types.v1.Targeting.Value\x1a\x45\n\x07SetRule\x12:\n\x06values\x18\x01 \x03(\x0b\x32*.confidence.flags.types.v1.Targeting.Value\x1a\xb3\x02\n\tRangeRule\x12\x45\n\x0fstart_inclusive\x18\x01 \x01(\x0b\x32*.confidence.flags.types.v1.Targeting.ValueH\x00\x12\x45\n\x0fstart_exclusive\x18\x02 \x01(\x0b\x32*.confidence.flags.types.v1.Targeting.ValueH\x00\x12\x43\n\rend_inclusive\x18\x03 \x01(\x0b\x32*.confidence.flags.types.v1.Targeting.ValueH\x01\x12\x43\n\rend_exclusive\x18\x04 \x01(\x0b\x32*.confidence.flags.types.v1.Targeting.ValueH\x01\x42\x07\n\x05startB\x05\n\x03\x65nd\x1a\xa2\x02\n\x05Value\x12\x14\n\nbool_value\x18\x01 \x01(\x08H\x00\x12\x16\n\x0cnumber_value\x18\x07 \x01(\x01H\x00\x12\x16\n\x0cstring_value\x18\x04 \x01(\tH\x00\x12\x35\n\x0ftimestamp_value\x18\x05 \x01(\x0b\x32\x1a.google.protobuf.TimestampH\x00\x12M\n\rversion_value\x18\x06 \x01(\x0b\x32\x34.confidence.flags.types.v1.Targeting.SemanticVersionH\x00\x12\x44\n\nlist_value\x18\x08 \x01(\x0b\x32..confidence.flags.types.v1.Targeting.ListValueH\x00\x42\x07\n\x05value\x1aG\n\tListValue\x12:\n\x06values\x18\x01 \x03(\x0b\x32*.confidence.flags.types.v1.Targeting.Value\x1a\"\n\x0fSemanticVersion\x12\x0f\n\x07version\x18\x01 \x01(\t\"\xa1\x02\n\nExpression\x12\r\n\x03ref\x18\x01 \x01(\tH\x00\x12\x34\n\x03not\x18\x02 \x01(\x0b\x32%.confidence.flags.types.v1.ExpressionH\x00\x12=\n\x03\x61nd\x18\x03 \x01(\x0b\x32..confidence.flags.types.v1.Expression.OperandsH\x00\x12<\n\x02or\x18\x04 \x01(\x0b\x32..confidence.flags.types.v1.Expression.OperandsH\x00\x1a\x43\n\x08Operands\x12\x37\n\x08operands\x18\x01 \x03(\x0b\x32%.confidence.flags.types.v1.ExpressionB\x0c\n\nexpressionB\x9d\x01\n)com.spotify.confidence.sdk.flags.types.v1B\x0eTargetingProtoP\x01Z^github.com/spotify/confidence-resolver/openfeature-provider/go/confidence/internal/proto/typesb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n&confidence/flags/types/v1/target.proto\x12\x19\x63onfidence.flags.types.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xfe\x15\n\tTargeting\x12\x44\n\x08\x63riteria\x18\x01 \x03(\x0b\x32\x32.confidence.flags.types.v1.Targeting.CriteriaEntry\x12\x39\n\nexpression\x18\x02 \x01(\x0b\x32%.confidence.flags.types.v1.Expression\x1a_\n\rCriteriaEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12=\n\x05value\x18\x02 \x01(\x0b\x32..confidence.flags.types.v1.Targeting.Criterion:\x02\x38\x01\x1a\x81\x08\n\tCriterion\x12V\n\tattribute\x18\x01 \x01(\x0b\x32\x41.confidence.flags.types.v1.Targeting.Criterion.AttributeCriterionH\x00\x12R\n\x07segment\x18\x02 \x01(\x0b\x32?.confidence.flags.types.v1.Targeting.Criterion.SegmentCriterionH\x00\x12k\n\x14materialized_segment\x18\x03 \x01(\x0b\x32K.confidence.flags.types.v1.Targeting.Criterion.MaterializedSegmentCriterionH\x00\x1a\xea\x04\n\x12\x41ttributeCriterion\x12\x16\n\x0e\x61ttribute_name\x18\x01 \x01(\t\x12>\n\x07\x65q_rule\x18\x02 \x01(\x0b\x32+.confidence.flags.types.v1.Targeting.EqRuleH\x00\x12@\n\x08set_rule\x18\x03 \x01(\x0b\x32,.confidence.flags.types.v1.Targeting.SetRuleH\x00\x12\x44\n\nrange_rule\x18\x04 \x01(\x0b\x32..confidence.flags.types.v1.Targeting.RangeRuleH\x00\x12@\n\x08\x61ny_rule\x18\x05 \x01(\x0b\x32,.confidence.flags.types.v1.Targeting.AnyRuleH\x00\x12@\n\x08\x61ll_rule\x18\x06 \x01(\x0b\x32,.confidence.flags.types.v1.Targeting.AllRuleH\x00\x12O\n\x10starts_with_rule\x18\x07 \x01(\x0b\x32\x33.confidence.flags.types.v1.Targeting.StartsWithRuleH\x00\x12K\n\x0e\x65nds_with_rule\x18\x08 \x01(\x0b\x32\x31.confidence.flags.types.v1.Targeting.EndsWithRuleH\x00\x12J\n\rcontains_rule\x18\t \x01(\x0b\x32\x31.confidence.flags.types.v1.Targeting.ContainsRuleH\x00\x42\x06\n\x04rule\x1a#\n\x10SegmentCriterion\x12\x0f\n\x07segment\x18\x01 \x01(\t\x1a<\n\x1cMaterializedSegmentCriterion\x12\x1c\n\x14materialized_segment\x18\x01 \x01(\tB\x0b\n\tcriterion\x1aG\n\x07\x41nyRule\x12<\n\x04rule\x18\x01 \x01(\x0b\x32..confidence.flags.types.v1.Targeting.InnerRule\x1aG\n\x07\x41llRule\x12<\n\x04rule\x18\x01 \x01(\x0b\x32..confidence.flags.types.v1.Targeting.InnerRule\x1a\xc5\x03\n\tInnerRule\x12>\n\x07\x65q_rule\x18\x01 \x01(\x0b\x32+.confidence.flags.types.v1.Targeting.EqRuleH\x00\x12@\n\x08set_rule\x18\x02 \x01(\x0b\x32,.confidence.flags.types.v1.Targeting.SetRuleH\x00\x12\x44\n\nrange_rule\x18\x03 \x01(\x0b\x32..confidence.flags.types.v1.Targeting.RangeRuleH\x00\x12O\n\x10starts_with_rule\x18\x04 \x01(\x0b\x32\x33.confidence.flags.types.v1.Targeting.StartsWithRuleH\x00\x12K\n\x0e\x65nds_with_rule\x18\x05 \x01(\x0b\x32\x31.confidence.flags.types.v1.Targeting.EndsWithRuleH\x00\x12J\n\rcontains_rule\x18\x06 \x01(\x0b\x32\x31.confidence.flags.types.v1.Targeting.ContainsRuleH\x00\x42\x06\n\x04rule\x1a\x43\n\x06\x45qRule\x12\x39\n\x05value\x18\x01 \x01(\x0b\x32*.confidence.flags.types.v1.Targeting.Value\x1a\x45\n\x07SetRule\x12:\n\x06values\x18\x01 \x03(\x0b\x32*.confidence.flags.types.v1.Targeting.Value\x1a\xb3\x02\n\tRangeRule\x12\x45\n\x0fstart_inclusive\x18\x01 \x01(\x0b\x32*.confidence.flags.types.v1.Targeting.ValueH\x00\x12\x45\n\x0fstart_exclusive\x18\x02 \x01(\x0b\x32*.confidence.flags.types.v1.Targeting.ValueH\x00\x12\x43\n\rend_inclusive\x18\x03 \x01(\x0b\x32*.confidence.flags.types.v1.Targeting.ValueH\x01\x12\x43\n\rend_exclusive\x18\x04 \x01(\x0b\x32*.confidence.flags.types.v1.Targeting.ValueH\x01\x42\x07\n\x05startB\x05\n\x03\x65nd\x1a\x1f\n\x0eStartsWithRule\x12\r\n\x05value\x18\x01 \x01(\t\x1a\x1d\n\x0c\x45ndsWithRule\x12\r\n\x05value\x18\x01 \x01(\t\x1a\x1d\n\x0c\x43ontainsRule\x12\r\n\x05value\x18\x01 \x01(\t\x1a\xa2\x02\n\x05Value\x12\x14\n\nbool_value\x18\x01 \x01(\x08H\x00\x12\x16\n\x0cnumber_value\x18\x07 \x01(\x01H\x00\x12\x16\n\x0cstring_value\x18\x04 \x01(\tH\x00\x12\x35\n\x0ftimestamp_value\x18\x05 \x01(\x0b\x32\x1a.google.protobuf.TimestampH\x00\x12M\n\rversion_value\x18\x06 \x01(\x0b\x32\x34.confidence.flags.types.v1.Targeting.SemanticVersionH\x00\x12\x44\n\nlist_value\x18\x08 \x01(\x0b\x32..confidence.flags.types.v1.Targeting.ListValueH\x00\x42\x07\n\x05value\x1aG\n\tListValue\x12:\n\x06values\x18\x01 \x03(\x0b\x32*.confidence.flags.types.v1.Targeting.Value\x1a\"\n\x0fSemanticVersion\x12\x0f\n\x07version\x18\x01 \x01(\t\"\xa1\x02\n\nExpression\x12\r\n\x03ref\x18\x01 \x01(\tH\x00\x12\x34\n\x03not\x18\x02 \x01(\x0b\x32%.confidence.flags.types.v1.ExpressionH\x00\x12=\n\x03\x61nd\x18\x03 \x01(\x0b\x32..confidence.flags.types.v1.Expression.OperandsH\x00\x12<\n\x02or\x18\x04 \x01(\x0b\x32..confidence.flags.types.v1.Expression.OperandsH\x00\x1a\x43\n\x08Operands\x12\x37\n\x08operands\x18\x01 \x03(\x0b\x32%.confidence.flags.types.v1.ExpressionB\x0c\n\nexpressionBD\n%com.spotify.confidence.flags.types.v1B\x19StateToWasmTargetingProtoP\x01\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'confidence.flags.types.v1.target_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
-  _globals['DESCRIPTOR']._serialized_options = b'\n)com.spotify.confidence.sdk.flags.types.v1B\016TargetingProtoP\001Z^github.com/spotify/confidence-resolver/openfeature-provider/go/confidence/internal/proto/types'
+  _globals['DESCRIPTOR']._serialized_options = b'\n%com.spotify.confidence.flags.types.v1B\031StateToWasmTargetingProtoP\001'
   _globals['_TARGETING_CRITERIAENTRY']._loaded_options = None
   _globals['_TARGETING_CRITERIAENTRY']._serialized_options = b'8\001'
   _globals['_TARGETING']._serialized_start=103
-  _globals['_TARGETING']._serialized_end=2354
+  _globals['_TARGETING']._serialized_end=2917
   _globals['_TARGETING_CRITERIAENTRY']._serialized_start=245
   _globals['_TARGETING_CRITERIAENTRY']._serialized_end=340
   _globals['_TARGETING_CRITERION']._serialized_start=343
-  _globals['_TARGETING_CRITERION']._serialized_end=1134
+  _globals['_TARGETING_CRITERION']._serialized_end=1368
   _globals['_TARGETING_CRITERION_ATTRIBUTECRITERION']._serialized_start=638
-  _globals['_TARGETING_CRITERION_ATTRIBUTECRITERION']._serialized_end=1022
-  _globals['_TARGETING_CRITERION_SEGMENTCRITERION']._serialized_start=1024
-  _globals['_TARGETING_CRITERION_SEGMENTCRITERION']._serialized_end=1059
-  _globals['_TARGETING_CRITERION_MATERIALIZEDSEGMENTCRITERION']._serialized_start=1061
-  _globals['_TARGETING_CRITERION_MATERIALIZEDSEGMENTCRITERION']._serialized_end=1121
-  _globals['_TARGETING_ANYRULE']._serialized_start=1136
-  _globals['_TARGETING_ANYRULE']._serialized_end=1207
-  _globals['_TARGETING_ALLRULE']._serialized_start=1209
-  _globals['_TARGETING_ALLRULE']._serialized_end=1280
-  _globals['_TARGETING_INNERRULE']._serialized_start=1283
-  _globals['_TARGETING_INNERRULE']._serialized_end=1502
-  _globals['_TARGETING_EQRULE']._serialized_start=1504
-  _globals['_TARGETING_EQRULE']._serialized_end=1571
-  _globals['_TARGETING_SETRULE']._serialized_start=1573
-  _globals['_TARGETING_SETRULE']._serialized_end=1642
-  _globals['_TARGETING_RANGERULE']._serialized_start=1645
-  _globals['_TARGETING_RANGERULE']._serialized_end=1952
-  _globals['_TARGETING_VALUE']._serialized_start=1955
-  _globals['_TARGETING_VALUE']._serialized_end=2245
-  _globals['_TARGETING_LISTVALUE']._serialized_start=2247
-  _globals['_TARGETING_LISTVALUE']._serialized_end=2318
-  _globals['_TARGETING_SEMANTICVERSION']._serialized_start=2320
-  _globals['_TARGETING_SEMANTICVERSION']._serialized_end=2354
-  _globals['_EXPRESSION']._serialized_start=2357
-  _globals['_EXPRESSION']._serialized_end=2646
-  _globals['_EXPRESSION_OPERANDS']._serialized_start=2565
-  _globals['_EXPRESSION_OPERANDS']._serialized_end=2632
+  _globals['_TARGETING_CRITERION_ATTRIBUTECRITERION']._serialized_end=1256
+  _globals['_TARGETING_CRITERION_SEGMENTCRITERION']._serialized_start=1258
+  _globals['_TARGETING_CRITERION_SEGMENTCRITERION']._serialized_end=1293
+  _globals['_TARGETING_CRITERION_MATERIALIZEDSEGMENTCRITERION']._serialized_start=1295
+  _globals['_TARGETING_CRITERION_MATERIALIZEDSEGMENTCRITERION']._serialized_end=1355
+  _globals['_TARGETING_ANYRULE']._serialized_start=1370
+  _globals['_TARGETING_ANYRULE']._serialized_end=1441
+  _globals['_TARGETING_ALLRULE']._serialized_start=1443
+  _globals['_TARGETING_ALLRULE']._serialized_end=1514
+  _globals['_TARGETING_INNERRULE']._serialized_start=1517
+  _globals['_TARGETING_INNERRULE']._serialized_end=1970
+  _globals['_TARGETING_EQRULE']._serialized_start=1972
+  _globals['_TARGETING_EQRULE']._serialized_end=2039
+  _globals['_TARGETING_SETRULE']._serialized_start=2041
+  _globals['_TARGETING_SETRULE']._serialized_end=2110
+  _globals['_TARGETING_RANGERULE']._serialized_start=2113
+  _globals['_TARGETING_RANGERULE']._serialized_end=2420
+  _globals['_TARGETING_STARTSWITHRULE']._serialized_start=2422
+  _globals['_TARGETING_STARTSWITHRULE']._serialized_end=2453
+  _globals['_TARGETING_ENDSWITHRULE']._serialized_start=2455
+  _globals['_TARGETING_ENDSWITHRULE']._serialized_end=2484
+  _globals['_TARGETING_CONTAINSRULE']._serialized_start=2486
+  _globals['_TARGETING_CONTAINSRULE']._serialized_end=2515
+  _globals['_TARGETING_VALUE']._serialized_start=2518
+  _globals['_TARGETING_VALUE']._serialized_end=2808
+  _globals['_TARGETING_LISTVALUE']._serialized_start=2810
+  _globals['_TARGETING_LISTVALUE']._serialized_end=2881
+  _globals['_TARGETING_SEMANTICVERSION']._serialized_start=2883
+  _globals['_TARGETING_SEMANTICVERSION']._serialized_end=2917
+  _globals['_EXPRESSION']._serialized_start=2920
+  _globals['_EXPRESSION']._serialized_end=3209
+  _globals['_EXPRESSION_OPERANDS']._serialized_start=3128
+  _globals['_EXPRESSION_OPERANDS']._serialized_end=3195
 # @@protoc_insertion_point(module_scope)

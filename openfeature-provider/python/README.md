@@ -1,390 +1,213 @@
 # Confidence OpenFeature Provider for Python
 
-> [!WARNING]
-> **`next` branch:** this provider is kept as API reference and does not build here. It is being
-> rewritten on state-to-wasm modules; until then, use the version on `main`.
+> [!NOTE]
+> This is the `next` version of the provider, built on compiled flag modules and released as
+> release candidates. For the current release, see the provider on `main`.
 
-![Status: Alpha](https://img.shields.io/badge/status-alpha-orange)
+![Status: Experimental](https://img.shields.io/badge/status-experimental-orange)
 
-A high-performance OpenFeature provider for [Confidence](https://confidence.spotify.com/) feature flags that evaluates flags locally for minimal latency.
+An OpenFeature provider for [Confidence](https://confidence.spotify.com/) feature flags that evaluates flags locally for minimal latency.
 
 ## Features
 
-- **Local Resolution**: Evaluates feature flags locally using WebAssembly (WASM)
+- **Local Resolution**: Evaluates flags locally in a WebAssembly module compiled from your
+  client's flags, fetched from the Confidence CDN and run with [wasmtime](https://pypi.org/project/wasmtime/)
 - **Low Latency**: No network calls during flag evaluation
-- **Automatic Sync**: Periodically syncs flag configurations from Confidence
-- **Exposure Logging**: Fully supported exposure logging (and other resolve analytics)
-- **[Event Tracking](#event-tracking)**: Send custom events via the OpenFeature `track()` API
-- **OpenFeature Compatible**: Works with the standard OpenFeature SDK
+- **Automatic Sync**: Picks up new flag modules as flags change
+- **Exposure Logging**: Exposure logging and resolve analytics
+- **OpenFeature Compatible**: Works with the standard OpenFeature Python SDK, including async evaluation
+
+Not yet supported in this version: event tracking (`track()` logs a warning once and does nothing).
+
+## Installation
+
+Release candidates need `--pre` (or a pinned version):
+
+```bash
+pip install --pre confidence-openfeature-provider
+```
 
 ## Requirements
 
 - Python 3.10+
 - OpenFeature SDK 0.10.0+
 
-## Installation
-
-```bash
-pip install confidence-openfeature-provider
-```
-
 ## Getting Your Credentials
 
-You'll need a **client secret** from Confidence to use this provider.
+You'll need a **client secret** from Confidence.
 
-**📖 See the [Integration Guide: Getting Your Credentials](../INTEGRATION_GUIDE.md#getting-your-credentials)** for step-by-step instructions on:
-- How to navigate the Confidence dashboard
-- Creating a Backend integration
-- Creating a test flag for verification
-- Best practices for credential storage
+**📖 See the [Integration Guide: Getting Your Credentials](../INTEGRATION_GUIDE.md#getting-your-credentials)**
+for step-by-step instructions.
 
 ## Encryption
 
-The provider fetches encrypted flag state and decrypts it when loading the resolver. Pass the encryption key for your client credential when creating the provider.
-
-See the [Integration Guide](../INTEGRATION_GUIDE.md#encryption) for background and migration details.
-
-Pass the encryption key when creating the provider:
-
-```python
-provider = ConfidenceProvider(
-    client_secret="your-client-secret",
-    encryption_key="your-encryption-key",  # Required; unique to this credential
-)
-```
-
-Each client credential has a unique encryption key, available alongside it in [Confidence Admin](https://app.confidence.spotify.com/admin/clients).
+The provider fetches its flag module encrypted and decrypts it before loading it, so the encryption
+key for your client credential is required. Each credential has a unique key, available alongside it
+in [Confidence Admin](https://app.confidence.spotify.com/admin/clients). It must be exactly 64
+hexadecimal characters; a missing or malformed key fails before any network activity, and the
+provider never falls back to plaintext. See the
+[Integration Guide](../INTEGRATION_GUIDE.md#encryption) for background.
 
 ## Quick Start
+
+The first startup with a new client credential may take longer while its flag module is built.
 
 ```python
 from openfeature import api
 from openfeature.evaluation_context import EvaluationContext
+
 from confidence import ConfidenceProvider
 
-# Create and register the provider
 provider = ConfidenceProvider(
     client_secret="your-client-secret",
-    encryption_key="your-encryption-key",
+    encryption_key="your-encryption-key",  # 64 hexadecimal characters
 )
-api.set_provider_and_wait(provider)
+api.set_provider(provider)  # or set_provider_and_wait(provider), see below
 
-# Get a client
 client = api.get_client()
-
-# Create evaluation context with user attributes for targeting
-context = EvaluationContext(
-    targeting_key="user-123",
-    attributes={
-        "country": "US",
-        "plan": "premium",
-    }
-)
-
-# Evaluate a flag
-enabled = client.get_boolean_value("test-flag.enabled", default_value=False, evaluation_context=context)
-print(f"Flag value: {enabled}")
-
-# Don't forget to shutdown when your application exits (see Shutdown section)
+ctx = EvaluationContext(targeting_key="user-123", attributes={"country": "US"})
+enabled = client.get_boolean_value("test-flag.enabled", False, ctx)
 ```
 
-## Async Evaluation
+Flag keys are `<flag>.<path>`: the part before the first dot is the flag, the rest selects a
+field of its value. A key without a path evaluates the whole flag (use `get_object_value`).
 
-In an asyncio application, use the OpenFeature client's async evaluation methods:
+The constructor validates its arguments and raises `ValueError` for an empty `client_secret`, a
+malformed `encryption_key`, or both a store and the remote store. It does no network I/O.
 
-```python
-# After registering the provider, as shown above:
-async def feature_enabled() -> bool:
-    return await client.get_boolean_value_async(
-        "test-flag.enabled", default_value=False, evaluation_context=context
-    )
-```
+## Configuration
 
-Async evaluation is supported for boolean, string, integer, float, and object flags.
-The provider runs evaluation in a worker thread, so waiting for the WASM resolver
-or materialization storage leaves the event loop free to handle other requests.
-Evaluations still share one WASM instance protected by a lock.
+Pass a `ProviderConfig` as `config=`. Durations are in seconds.
 
-Provider initialization and shutdown remain synchronous; perform them outside
-the event loop or offload them with `asyncio.to_thread`. Cancelling an async
-evaluation does not stop work already running in its worker thread.
-
-## Evaluation Context
-
-The evaluation context contains information about the user/session being evaluated for targeting and A/B testing.
-
-### Python Examples
+| Field | Default | Description |
+|---|---|---|
+| `materialization_store` | `None` | Your [store](#materialization-stores) for sticky assignments and materialized segments |
+| `use_remote_materialization_store` | `False` | Use Confidence's hosted store instead. Mutually exclusive with `materialization_store` |
+| `max_memory_bytes` | 64 MiB | Cap on the flag module's memory |
+| `state_poll_interval` | 10.0 | How often to check for a new flag module |
+| `initialization_timeout` | 30.0 | How long `initialize()` waits for the first module |
+| `exposure_mode` | `ExposureMode.DEDUPLICATED` | `DEDUPLICATED`, `ALL` or `NONE` |
+| `http_client` | provider-owned | An `httpx.Client` used for every request to Confidence |
+| `logger` | `logging.getLogger("confidence")` | Logger for provider messages |
 
 ```python
-from openfeature.evaluation_context import EvaluationContext
+from confidence import ConfidenceProvider, ExposureMode, ProviderConfig
 
-# Simple attributes
-context = EvaluationContext(
-    targeting_key="user-123",
-    attributes={
-        "country": "US",
-        "plan": "premium",
-        "age": 25,
-    }
+provider = ConfidenceProvider(
+    "your-client-secret",
+    "your-encryption-key",
+    ProviderConfig(initialization_timeout=45.0, exposure_mode=ExposureMode.ALL),
 )
 ```
 
 ## Error Handling
 
-The provider uses a **default value fallback** pattern - when evaluation fails, it returns your specified default value instead of throwing an error.
+Evaluations never raise: on failure they return your default value with an OpenFeature error
+code (`PROVIDER_NOT_READY` before the first module is loaded, `PROVIDER_FATAL` after shutdown,
+`FLAG_NOT_FOUND`, `TYPE_MISMATCH`, `INVALID_CONTEXT`, `GENERAL`). A default of the wrong type for the
+evaluation method is a `TYPE_MISMATCH`.
 
-**📖 See the [Integration Guide: Error Handling](../INTEGRATION_GUIDE.md#error-handling)** for:
-- Common failure scenarios
-- Error codes and meanings
-- Production best practices
-- Monitoring recommendations
+### Initialization at startup
 
-### Python Examples
+`initialize()` waits up to `initialization_timeout` for the first flag module.
+
+- **Timeout** (the CDN is unreachable, or the credential's module is still building): raises
+  `GeneralError`. The provider keeps retrying in the background, serves your defaults meanwhile,
+  and emits `PROVIDER_READY` once the module is installed.
+- **Credential rejected** (other HTTP 4xx, a module that fails to decrypt or validate): raises
+  `ProviderFatalError`. Fix the configuration and register a new provider.
+
+`set_provider_and_wait` rethrows these, so the choice of failing fast or serving defaults is yours:
 
 ```python
-# The provider returns the default value on errors
-enabled = client.get_boolean_value("my-flag.enabled", default_value=False, evaluation_context=context)
-# enabled will be False if evaluation failed
-
-# For detailed error information, use get_boolean_details()
-details = client.get_boolean_details("my-flag.enabled", default_value=False, evaluation_context=context)
-if details.error_code:
-    print(f"Flag evaluation error: {details.error_message}")
-    print(f"Reason: {details.reason}")
+try:
+    api.set_provider_and_wait(provider)
+except Exception:
+    logger.exception("Confidence provider init failed; serving flag defaults")
 ```
+
+Once a module is installed, any refresh failure keeps the last working module.
+
+## Exposure
+
+By default an exposure is logged for each evaluation, deduplicated. `ExposureMode.ALL` logs every
+evaluation and `ExposureMode.NONE` none. To skip exposure for a single evaluation, set the context
+attribute `_confidence_skip_apply` to `True`; it is never sent to the module.
+
+## Materialization Stores
+
+Flags with sticky assignments or materialized segments need a store. Without one, such flags
+resolve with a `GENERAL` error and return your default (segments that Confidence can answer from
+the module itself still work).
+
+Implement `MaterializationStore` (it must be thread-safe) or use the hosted store:
+
+```python
+ProviderConfig(use_remote_materialization_store=True)
+```
+
+```python
+from confidence import (
+    ReadOpInclusion, ReadResultInclusion, ReadOpVariant, ReadResultVariant, WriteOpVariant,
+)
+
+class MyStore:
+    def read(self, ops):  # list[ReadOpVariant | ReadOpInclusion] -> list[ReadResult]
+        ...
+
+    def write(self, ops):  # list[WriteOpVariant] -> None
+        ...
+```
+
+A `ReadResultVariant` with `variant=None` (or empty) means no assignment. Writes are
+fire-and-forget on a background thread: a slow or failing store never delays an evaluation.
+Raise `MaterializationNotSupportedError` from a method you don't support.
+
+## Async
+
+`resolve_*_details_async` run the evaluation on a worker thread with `asyncio.to_thread`. Cancelling
+the awaiter doesn't stop the thread: a module call always runs to completion.
 
 ## Shutdown
 
-**Important**: To ensure proper cleanup and flushing of exposure logs, you should call `shutdown()` on the provider when your application exits.
+`provider.shutdown()` (or `api.shutdown()`) is idempotent. It stops background work, flushes
+pending logs to Confidence (waiting up to 10 seconds), drains pending store writes (5 seconds)
+and releases the flag module. Always shut down before the process exits, or buffered logs are lost.
 
-```python
-from openfeature import api
-# Shutdown the provider to flush logs and clean up resources
-api.shutdown()
-```
+## Differences from the Go and Java providers
 
-## Configuration
-
-```python
-provider = ConfidenceProvider(
-    client_secret="your-client-secret",
-    encryption_key="your-encryption-key",
-    state_poll_interval=30.0,  # How often to poll for state updates (seconds)
-    log_poll_interval=10.0,    # How often to flush logs (seconds)
-)
-```
-
-### Configuration Options
-
-- `client_secret` (str, required): The Confidence client secret for authentication.
-- `encryption_key` (str, required): Encryption key for decrypting the flag state. Found in the [Confidence Admin view](https://app.confidence.spotify.com/admin/clients).
-- `state_poll_interval` (float, optional): Interval in seconds between state polling updates. Defaults to 30.0.
-- `log_poll_interval` (float, optional): Interval in seconds for sending evaluation logs. Defaults to 10.0.
-- `use_remote_materialization_store` (bool, optional): Enable remote materialization storage. Defaults to False.
-- `grpc_channel` (grpc.Channel, optional): Custom gRPC channel for flag log shipping. When not provided, the default channel retries flag log writes on transient failures (3 attempts with exponential backoff on `UNAVAILABLE`). If you provide your own channel, configure retry via [gRPC service config](https://grpc.io/docs/guides/retry/) to get the same behavior.
-
-## Apply-event deduplication
-
-Apply-event deduplication is **on by default**. The WASM resolver collapses
-byte-identical apply events for the same unit and variant within a 120-second
-TTL window (tracking up to 100,000 entries), so repeatedly resolving the same
-flag for the same targeting key produces one apply event instead of many.
-
-Upgrading without changing any code therefore reduces raw apply-event volume,
-substantially so for high-QPS traffic that resolves the same flag for the same
-unit. Distinct units are never collapsed, because the targeting key is part of
-the dedup key, so per-unit exposure counts are unaffected.
-
-To turn it off and log every apply:
-
-```python
-provider = ConfidenceProvider(
-    client_secret="your-client-secret",
-    encryption_key="your-encryption-key",
-    enable_apply_dedup=False,
-)
-```
-
-## Materializations
-
-The provider supports **materializations** for two key use cases:
-
-1. **Sticky Assignments**: Maintain consistent variant assignments across evaluations even when targeting attributes change.
-2. **Custom Targeting via Materialized Segments**: Efficiently target precomputed sets of identifiers from datasets.
-
-### Default Behavior
-
-By default, materializations are not supported. If a flag requires materialization data, the evaluation will return the default value.
-
-### Remote Materialization Store
-
-Enable remote materialization storage to have Confidence manage materialization data server-side:
-
-```python
-provider = ConfidenceProvider(
-    client_secret="your-client-secret",
-    encryption_key="your-encryption-key",
-    use_remote_materialization_store=True,
-)
-```
-
-**⚠️ Important Performance Impact**: This option adds network calls during flag evaluation for materialization reads/writes.
-
-### Custom Materialization Store
-
-For advanced use cases, you can implement the `MaterializationStore` protocol to manage materialization data in your own infrastructure. The protocol defines two methods:
-
-- `read(ops: List[ReadOp]) -> List[ReadResult]`: Batch read of materialization data
-- `write(ops: List[VariantWriteOp]) -> None`: Batch write of variant assignments
-
-The read operations support two types:
-
-- **VariantReadOp**: Query for a sticky variant assignment (returns `VariantReadResult`)
-- **InclusionReadOp**: Query for segment inclusion (returns `InclusionReadResult`)
-
-```python
-from confidence.materialization import (
-    MaterializationStore,
-    ReadOp,
-    ReadResult,
-    VariantReadOp,
-    VariantReadResult,
-    InclusionReadOp,
-    InclusionReadResult,
-    VariantWriteOp,
-)
-
-class MyMaterializationStore:
-    """Custom materialization store implementation."""
-
-    def read(self, ops: list[ReadOp]) -> list[ReadResult]:
-        results = []
-        for op in ops:
-            if isinstance(op, VariantReadOp):
-                # Look up sticky variant assignment
-                variant = self._lookup_variant(op.unit, op.materialization, op.rule)
-                results.append(VariantReadResult(
-                    unit=op.unit,
-                    materialization=op.materialization,
-                    rule=op.rule,
-                    variant=variant,  # None if no assignment exists
-                ))
-            elif isinstance(op, InclusionReadOp):
-                # Check segment inclusion
-                included = self._check_inclusion(op.unit, op.materialization)
-                results.append(InclusionReadResult(
-                    unit=op.unit,
-                    materialization=op.materialization,
-                    included=included,
-                ))
-        return results
-
-    def write(self, ops: list[VariantWriteOp]) -> None:
-        for op in ops:
-            # Store sticky variant assignment
-            self._store_variant(op.unit, op.materialization, op.rule, op.variant)
-```
-
-Pass your custom store to the provider:
-
-```python
-provider = ConfidenceProvider(
-    client_secret="your-client-secret",
-    encryption_key="your-encryption-key",
-    materialization_store=MyMaterializationStore(),
-)
-```
-
-**Thread Safety**: Your implementation must be thread-safe as it may be called concurrently from multiple threads.
-
-## Logging
-
-Configure logging to see provider activity:
-
-```python
-import logging
-logging.getLogger("confidence").setLevel(logging.DEBUG)
-```
-
-## Event Tracking
-
-The provider supports the [OpenFeature tracking API](https://openfeature.dev/specification/sections/tracking) for sending custom events to the Confidence events backend. Event tracking is automatically enabled — no configuration needed.
-
-**📖 See the [Integration Guide: Event Tracking](../INTEGRATION_GUIDE.md#event-tracking)** for delivery guarantees, payload mapping rules, and cross-provider differences.
-
-### Usage
-
-```python
-client = api.get_client()
-
-context = EvaluationContext(
-    targeting_key="user-123",
-    attributes={"country": "US"},
-)
-
-# Track a simple event
-client.track("checkout_completed", context)
-
-# Track with a numeric value
-client.track("purchase", context, TrackingEventDetails(value=49.99))
-
-# Track with custom data
-client.track("item_added", context, TrackingEventDetails(
-    value=1,
-    attributes={"sku": "ABC-123", "category": "electronics"},
-))
-```
-
-Events are batched internally and flushed to the Confidence events service at the same interval as flag logs (configurable via `log_poll_interval`). On shutdown, pending events are drained on a best-effort basis (up to 100 batches).
-
-## Advanced: Controlling Exposure Events
-
-By default, every flag evaluation records an exposure event (apply). Only disable this for exceptional cases where this provider must not collect exposures at all.
-
-For normal feature delivery and experiments, keep applies enabled. When exposure collection is disabled, Confidence does not receive assignment/exposure events for those evaluations. Experiment results, exposure counts, assignment diagnostics, and downstream reporting that depend on exposures can be incomplete or unavailable. Resolve analytics and telemetry are still sent, so this is not a general logging or privacy-off switch.
-
-To disable exposure collection for **all** OpenFeature evaluations through this provider, pass `disable_exposure_collection=True` when constructing the provider:
-
-```python
-provider = ConfidenceProvider(
-    client_secret="your-client-secret",
-    encryption_key="your-encryption-key",
-    disable_exposure_collection=True,
-)
-```
-
-To skip exposure collection for a single evaluation, pass `_confidence_skip_apply` in the evaluation context:
-
-```python
-context = EvaluationContext(
-    targeting_key="user-123",
-    attributes={"_confidence_skip_apply": True},
-)
-
-value = client.get_boolean_value("my-flag.enabled", False, context)
-```
-
-The key is automatically stripped from the context before it reaches the resolver.
-
-| Mechanism | Scope | Assignment/exposure events | Resolve logs and telemetry |
-| --- | --- | --- | --- |
-| `disable_exposure_collection` provider option | All OpenFeature evaluations through this provider | Never queued; no deferred apply token is returned | Still sent |
-| `_confidence_skip_apply` context key | One evaluation | No immediate exposure event for that evaluation | Still sent |
-
-This is an advanced feature intended for exceptional cases. If you're considering using it, reach out to the Confidence team to discuss the best approach for your setup.
+- **Single-threaded flag module.** This provider runs the `OPENFEATURE_ST_1` module profile; Go
+  and Java run the multi-threaded one. wasmtime-py doesn't support shared memory yet.
+- **One module instance, behind a lock.** There is no `instances` option. Calls into the module
+  are serialized, which is as fast as a pool under the GIL.
+- **No interpreter option.** wasmtime-py always compiles to native code.
+- **Dedupe history is copied, not shared.** Go and Java keep one dedupe filter for the provider's
+  lifetime, in a wasm shared memory that every module generation links to. wasmtime-py can't do that
+  yet: its `SharedMemory` support is broken in released versions
+  ([wasmtime-py#318](https://github.com/bytecodealliance/wasmtime-py/issues/318), still open, with no
+  fix merged or released), which is also why this
+  provider runs the single-threaded module. Its filter uses an ordinary memory, which belongs to one
+  wasmtime Store, and each generation needs its own Store so the old module's memory is freed. So
+  Python copies the filter into the new generation on a swap. Entries written while the old
+  generation drains are lost, and a generation rebuilt after a trap starts empty, so a few duplicate
+  exposures can occur around those events.
+- **Redirects are never followed** on any request to Confidence, including the module download.
+- **Defaults are type-checked in Python terms.** Integers must fit in 64 bits, a `None` default for a
+  typed flag is a `TYPE_MISMATCH`, and an object default must be a `dict` (a list is a
+  `TYPE_MISMATCH`). For a `dict` default the module also checks the fields of a schema inferred from
+  it, but only booleans, strings and nested dicts: numbers are left out, because Python code mixes
+  `0` and `0.0` while the module distinguishes integer and double fields. A bool or string key that
+  the flag doesn't have is therefore a `TYPE_MISMATCH` (as with a Go struct), while a partial dict
+  is fine. Values that can't be described (`None`, lists) are left out too; a default with nothing
+  describable is evaluated without a schema.
+- **Store writes can be dropped.** They run on one background thread. If the store falls so far
+  behind that 1024 batches are waiting, further writes are dropped, which means **sticky assignments
+  in them are lost** and those units may get a different variant later. Go and Java never drop
+  writes; they let memory grow instead. A dropped write is counted in
+  `ConfidenceProvider.dropped_writes` and logged once per burst. Keep your store fast or watch the
+  counter. The hosted store's timeouts (2 s reads, 5 s writes) aren't configurable.
+- No direct `resolve()` / `apply_flags()` and no Prometheus metrics yet.
 
 ## License
 
-Apache 2.0
-
-### Migrating to mandatory encryption
-
-`encryption_key` is now a required constructor argument. Missing, empty, or invalid
-keys fail before initialization. Supply exactly 64 hexadecimal characters; the
-provider only fetches encrypted state and never falls back to plaintext.
-
-Open [Confidence Admin → Clients](https://app.confidence.spotify.com/admin/clients),
-select your client, and find the credential used by the provider. Each credential
-has its own unique encryption key, available alongside it. Use the key paired with
-your configured client secret. Configure and verify encryption on your existing
-SDK before upgrading.
+See the root `LICENSE` file.
