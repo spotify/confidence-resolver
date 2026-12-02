@@ -65,7 +65,7 @@ switch is local to `_internal/host` and the profile constant in `_internal/engin
   Store would leak every retired module). On a swap its bytes are copied into the new generation's
   filters, under the old generation's lock. Go and Java avoid the copy with the threaded filter's
   shared memory, which needs wasmtime-py `SharedMemory` support: broken in released versions
-  (wasmtime-py#318, fix in PR #354). Moving to the MT profile once that ships removes the copy.
+  (wasmtime-py#318, open, no fix merged or released). Moving to the MT profile once that ships removes the copy.
 - **The dedupe filter asset** `_internal/host/assets/dedupe-filter.wasm` is a byte-identical copy of
   state-to-wasm's `dedupe-filter/dedupe-filter.wasm` (single-threaded; last changed in state-to-wasm
   `d15c0dd`). Keep it in sync with the module's `apply_filter`/`schema_filter` imports.

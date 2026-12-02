@@ -184,8 +184,8 @@ and releases the flag module. Always shut down before the process exits, or buff
 - **Dedupe history is copied, not shared.** Go and Java keep one dedupe filter for the provider's
   lifetime, in a wasm shared memory that every module generation links to. wasmtime-py can't do that
   yet: its `SharedMemory` support is broken in released versions
-  ([wasmtime-py#318](https://github.com/bytecodealliance/wasmtime-py/issues/318), fix in
-  [PR #354](https://github.com/bytecodealliance/wasmtime-py/pull/354)), which is also why this
+  ([wasmtime-py#318](https://github.com/bytecodealliance/wasmtime-py/issues/318), still open, with no
+  fix merged or released), which is also why this
   provider runs the single-threaded module. Its filter uses an ordinary memory, which belongs to one
   wasmtime Store, and each generation needs its own Store so the old module's memory is freed. So
   Python copies the filter into the new generation on a swap. Entries written while the old
