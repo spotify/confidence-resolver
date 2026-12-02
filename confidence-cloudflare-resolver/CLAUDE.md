@@ -2,108 +2,69 @@
 
 ## Overview
 
-Crate: `confidence-cloudflare-resolver` (internal, `publish = false`)
+A Cloudflare Worker that resolves flags at the edge by running the credential's state-to-wasm flag
+module (the single-threaded `OPENFEATURE_ST_1` profile), plus the deployer image that builds and
+deploys it. TypeScript, yarn 4. Not published to npm; the deployer ships as a Docker image.
 
-A Cloudflare Worker that serves the Confidence flag resolver at the edge. Compiles `confidence_resolver` and a pre compiled confidence "state" directly into a Cloudflare Worker WASM module (`wasm32-unknown-unknown` + `worker` crate).
+| Directory | What |
+|-----------|------|
+| `worker/` | The Worker: HTTP API (`app/`), module host (`host/`), flag-log shipping (`logs/`), sticky assignments in KV (`materialization/`) |
+| `deploy/` | The deployer: fetches the module from the CDN, checks it, writes the wrangler config, deploys, verifies, rolls back |
+| `e2e/` | End-to-end tests: the deployer's offline build under `wrangler dev` |
 
-## Architecture
+## How it fits together
 
-- **Compile-time state** — Resolver state is embedded at build time via `include_bytes!("../../data/resolver_state_current.pb")`. No runtime state fetching. Redeployment required to update.
-- **Optional sticky assignments** — Opt-in via `ENABLE_STICKY_ASSIGNMENTS` (KV-backed).
-- **Flag-log shipping** — Two sinks behind one abstraction (`FLAG_LOG_SINK`): `queue` (default) publishes to Cloudflare Queues; `buffer` accumulates in isolate memory and POSTs straight to Confidence. See `src/flag_log/`.
-- **JSON API** — Request/response bodies are JSON (not protobuf), unlike the WASM-based providers.
-- **CORS** — All responses include CORS headers with configurable `ALLOWED_ORIGIN`.
+- **The module is bundled, not fetched at runtime.** Workers can't compile wasm at runtime, so the
+  deployer writes the module to `build/module.wasm`, which `worker/index.ts` imports. A new module
+  means a new deploy; customers run the deployer on a schedule, and it skips unchanged modules.
+- **One module instance per isolate**, built on the first request. Bitsets unpack lazily;
+  `GET /v1/state:etag` warms the module (unpacks them all) and is the deployer's post-deploy check.
+- **Flag logs** are flushed from the module per request and POSTed to Confidence ingestion with the
+  module's log token (`logs/`). No queues.
+- **Sticky assignments** (opt-in, `ENABLE_STICKY_ASSIGNMENTS`) live in Workers KV, in the previous
+  worker's key format, so existing assignments carry over.
 
 ## Endpoints
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/v1/flags:resolve` | Resolve flags (JSON body, `apply` respected when encryption key is available) |
-| POST | `/v1/flags:apply` | Apply flags (JSON body) |
-| POST | `/v1/events:publish` | Publish events (JSON body, queued and batched before delivery to backend) |
-| GET | `/v1/state:etag` | Returns deployment state ETag and resolver version |
+| POST | `/v1/flags:resolve` | Resolve flags (proto3 JSON) |
+| POST | `/v1/flags:apply` | Apply flags with an encrypted resolve token |
+| POST | `/v1/telemetry:upload` | Accepted and ignored |
+| GET | `/v1/state:etag` | `{ etag, version, memoryBytes }` of the deployed module, warmed |
 | OPTIONS | `*` | CORS preflight |
 
-Note: The Worker router uses `*path` matching because `:name` conflicts with Cloudflare router parameter syntax.
-
-## Flag-log sinks
-
-`src/flag_log/` holds both shipping paths behind one abstraction, selected once
-per isolate by `FLAG_LOG_SINK`:
-
-| File | Role |
-|------|------|
-| `mod.rs` | `Sink` enum + env parsing, shared destination walk, batch apply-dedup |
-| `queue.rs` | Queue producer and the queue consumer |
-| `shards.rs` | Shard discovery and round-robin failover |
-| `buffer.rs` | In-isolate accumulation, delivered straight to Confidence |
-
-Queue bindings are created under either sink, so flipping `FLAG_LOG_SINK` back
-to `queue` is an immediate rollback.
-
-## Queue Consumers
-
-The single `#[event(queue)]` handler dispatches on queue name:
-
-**Flag logs queue** (`flag-logs-queue`):
-1. Deserializes each message from JSON to `WriteFlagLogsRequest`
-2. Aggregates the batch via `flag_logger::aggregate_batch`
-3. Ships aggregated logs to the Confidence API
-
-**Events queue** (`events-queue`):
-1. Deserializes each message from JSON (array of Event objects)
-2. Aggregates all events from the batch
-3. Ships as a `PublishEventsRequest` to `events.confidence.dev/v1/events:publish`
-
-Both queues use `max_batch_size=100` and `max_batch_timeout=10s`.
-
-## Environment Variables
+## Worker environment
 
 | Variable | Description |
 |----------|-------------|
-| `CONFIDENCE_CLIENT_SECRET` | (secret) Client secret for API authentication |
-| `ALLOWED_ORIGIN` | CORS allowed origin (defaults to `"*"`) |
-| `RESOLVER_STATE_ETAG` | ETag of the embedded resolver state |
-| `DEPLOYER_VERSION` | Version of confidence-resolver used for deployment |
-| `MATERIALIZATION_TTL_SECONDS` | TTL for KV-backed sticky assignments (optional) |
-| `FORCE_APPLY` | Default `true`: force `apply=true` on every resolve. Set `"false"` to honor the SDK-sent `apply` value (deferred apply) |
-| `FLAG_LOG_SINK` | Default `queue`. `buffer` accumulates logs in isolate memory and POSTs straight to Confidence — no transport to provision, nothing billed per record, throughput scales with isolate count, but no durable hand-off. See `src/flag_log/` |
-| `RESOLVE_TOKEN_ENCRYPTION_KEY` | (secret) AES-128 key for resolve token encryption; auto-generated by deployer |
+| `CONFIDENCE_LOG_TOKEN` | (secret) The module's ingestion token; uploaded by the deployer |
+| `RESOLVE_TOKEN_ENCRYPTION_KEY` | (secret) AES-128 key for resolve tokens; generated by the deployer on first deploy |
+| `RESOLVER_STATE_ETAG`, `DEPLOYER_VERSION` | Reported by `/v1/state:etag` |
+| `ALLOWED_ORIGIN` | CORS origin, default `*` |
+| `FORCE_APPLY` | Default true; `false` honours the SDK's `apply` |
+| `MATERIALIZATION_TTL_SECONDS` | Expiry of sticky assignments in KV |
+| `CONFIDENCE_INGEST_URL`, `LOG_FLUSH_CHECK_MS`, `LOG_FLUSH_MAX_AGE_MS` | For local runs and tests |
+
+The deployer's own settings are in `deploy/config.ts`.
 
 ## Build & Test
 
 ```bash
-make build
-make lint
+make build      # bundle the deployer (build/deployer.mjs)
+make test       # unit tests (vitest)
+make test-e2e   # needs CONFIDENCE_CLIENT_SECRET and CONFIDENCE_CLIENT_ENCRYPTION_KEY
+make lint       # tsc and prettier
 ```
 
-Deployment is handled by `deployer/Dockerfile` — see `deployer/README.md`.
+`yarn proto:gen` regenerates `worker/proto/` from `../openfeature-provider/proto`.
 
-## Build Gotcha
+## Gotchas
 
-The `getrandom_backend="wasm_js"` RUSTFLAGS cfg is **required** — without it, the `getrandom` crate will fail to compile for the Cloudflare Worker environment:
-
-```bash
-RUSTFLAGS='--cfg getrandom_backend="wasm_js"' cargo build --target wasm32-unknown-unknown --release
-```
-
-## Compile-Time Data
-
-One file is embedded at compile time from `../../data/`:
-- `resolver_state_current.pb` — Protobuf-encoded `ClientResolverState` containing resolver state + account ID
-
-## Resolve Token Encryption Key
-
-The encryption key for resolve tokens is read at runtime from the Cloudflare Worker secret `RESOLVE_TOKEN_ENCRYPTION_KEY`. The deployer auto-generates this key on first deploy and stores it as a secret; customers can also provide their own. The worker panics on startup if the key is missing.
-
-## Deployer
-
-The `deployer/` directory contains a deployment script and Dockerfile for automated deployment. See `deployer/README.md`.
-
-## Key Differences from Other Providers
-
-1. **No runtime state updates** — State is compile-time, not polled from CDN
-2. **Optional materializations** — Sticky assignments via KV (opt-in)
-3. **JSON, not protobuf** — API uses JSON request/response bodies
-4. **Edge deployment** — Runs on Cloudflare's edge network, not in application processes
-5. **Flag-log transport** — Cloudflare Queues by default, or an in-isolate buffer POSTing straight to Confidence (`FLAG_LOG_SINK=buffer`), instead of gRPC
+- `build/` holds a fetched module, which embeds the client secret, and may hold a log token: it is
+  gitignored and dockerignored. The Docker e2e stage keeps it out of layers (tmpfs and removal in
+  the same step).
+- Workers types declare `WebAssembly.Module` abstract; tests running in Node cast to compile.
+- Never send flag logs from local experiments to production ingestion: point
+  `CONFIDENCE_INGEST_URL` at a local server. The e2e tests do use real ingestion, with the e2e
+  credential.

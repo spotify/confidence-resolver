@@ -26,7 +26,6 @@ updates:
   - package-ecosystem: "cargo"
     directories:
       - "/openfeature-provider/rust"
-      - "/confidence-cloudflare-resolver"
     open-pull-requests-limit: 3
     schedule:
       interval: "monthly"
@@ -76,7 +75,9 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: "npm"
-    directory: "/openfeature-provider/js"
+    directories:
+      - "/openfeature-provider/js"
+      - "/confidence-cloudflare-resolver"
     open-pull-requests-limit: 3
     schedule:
       interval: "monthly"

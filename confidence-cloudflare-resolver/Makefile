@@ -1,19 +1,24 @@
 # confidence-cloudflare-resolver Makefile
-# Cloudflare Worker - deployment via deployer/Dockerfile
+# The Worker (worker/) and its deployer (deploy/), a yarn 4 project.
 
-.PHONY: build lint clean
+.PHONY: build test test-e2e lint clean
 
 build:
-	RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
-		cargo build --target wasm32-unknown-unknown --release
-		
+	yarn deployer:build
+
+test:
+	yarn test
+
+# The Worker as the deployer image builds it, under wrangler dev, against the module CDN and
+# ingestion.
+test-e2e: build
+	@test -n "$$CONFIDENCE_CLIENT_SECRET" -a -n "$$CONFIDENCE_CLIENT_ENCRYPTION_KEY" || \
+		(echo "CONFIDENCE_CLIENT_SECRET and CONFIDENCE_CLIENT_ENCRYPTION_KEY must be set" && exit 1)
+	yarn test:e2e
+
 lint:
-	RUSTFLAGS='--cfg getrandom_backend="wasm_js"' \
-		cargo clippy --lib --target wasm32-unknown-unknown --release -- -D warnings
+	yarn typecheck
+	yarn format:check
 
 clean:
-	cargo clean
-
-# Note: Build/deployment handled by deployer/Dockerfile
-# See: deployer/README.md
-
+	rm -rf build

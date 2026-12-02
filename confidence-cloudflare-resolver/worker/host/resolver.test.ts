@@ -1,0 +1,390 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { ApplyFlagsRequest } from '../proto/confidence/flags/resolver/v1/api';
+import { ResolveFlagsRequest, ResolveReason } from '../proto/confidence/flags/resolver/v1/types';
+import {
+  Materialization_Record,
+  ResolveProcessResponse_Error_Code,
+  WriteFlagLogsRequest,
+} from '../proto/confidence/flags/wasm/v1/api';
+import { ALWAYS_SEEN, dedupeFilter, type Filter, NEVER_SEEN } from './filter';
+import {
+  type Context,
+  type HostConfig,
+  type MaterializationStore,
+  PoisonedError,
+  ResolveError,
+  Resolver,
+} from './resolver';
+import { InvalidModuleError, validateModule } from './module';
+
+// Tests run in Node, which compiles wasm at runtime; the Workers types declare Module abstract because
+// a Worker can't. Bundled modules arrive already compiled.
+const compile = (bytes: Uint8Array) =>
+  new (WebAssembly.Module as unknown as new (bytes: Uint8Array) => WebAssembly.Module)(bytes);
+
+const testdata = new URL('../../../openfeature-provider/testdata/modules/', import.meta.url);
+const flagModule = compile(readFileSync(new URL('basic-st.wasm', testdata)));
+const intakeModule = compile(readFileSync(new URL('intake-st.wasm', testdata)));
+const threadedModule = compile(readFileSync(new URL('basic.wasm', testdata)));
+const filterModule = compile(readFileSync(new URL('../assets/dedupe-filter.wasm', import.meta.url)));
+
+// (func (param i64) (result i32) unreachable), exported as `seen`.
+const trapModule = compile(
+  new Uint8Array([
+    0, 97, 115, 109, 1, 0, 0, 0, 1, 6, 1, 0x60, 1, 0x7e, 1, 0x7f, 3, 2, 1, 0, 7, 8, 1, 4, 115, 101, 101, 110, 0, 0, 10,
+    5, 1, 3, 0, 0x00, 0x0b,
+  ]),
+);
+const trap = new WebAssembly.Instance(trapModule).exports.seen as Filter;
+
+function newResolver(overrides: Partial<HostConfig> = {}) {
+  const logs: Uint8Array[] = [];
+  const failures: unknown[] = [];
+  const poisons: PoisonedError[] = [];
+  const resolver = new Resolver({
+    module: flagModule,
+    applyFilter: dedupeFilter(filterModule, 8),
+    schemaFilter: dedupeFilter(filterModule, 2),
+    writeLogs: b => void logs.push(b),
+    reportFailure: e => failures.push(e),
+    onPoison: e => poisons.push(e),
+    ...overrides,
+  });
+  return { resolver, logs, failures, poisons };
+}
+
+/** A request context for calls that don't check what is handed to waitUntil. */
+const ctx: Context = { waitUntil: () => {} };
+
+/** A store answering from a fixed record list, counting calls. */
+class FakeStore implements MaterializationStore {
+  reads = 0;
+  writes: Materialization_Record[] = [];
+  constructor(
+    private readonly records: Materialization_Record[] = [],
+    private readonly onRead: () => Promise<void> | void = () => {},
+  ) {}
+  async read(requested: Materialization_Record[]) {
+    this.reads++;
+    await this.onRead();
+    return this.records.filter(r => requested.some(q => q.unit === r.unit && q.materialization === r.materialization));
+  }
+  write(assignments: Materialization_Record[]) {
+    this.writes.push(...assignments);
+  }
+}
+
+function request(unit: string, flag: string | string[], apply = true, clientSecret = 'test-secret') {
+  return ResolveFlagsRequest.fromPartial({
+    flags: Array.isArray(flag) ? flag : [flag],
+    clientSecret,
+    apply,
+    evaluationContext: { targeting_key: unit },
+  });
+}
+
+function resolve(resolver: Resolver, unit: string, flag: string, apply = true, store = new FakeStore()) {
+  return resolver.resolve(request(unit, flag, apply), ctx, store);
+}
+
+/** Flushes and returns the number of FlagAssigned entries emitted. */
+function flushAssigned(resolver: Resolver, logs: Uint8Array[]): number {
+  resolver.flushLogs(ctx);
+  const n = logs.reduce((sum, b) => sum + WriteFlagLogsRequest.decode(b).flagAssigned.length, 0);
+  logs.length = 0;
+  return n;
+}
+
+const stickyRecord = Materialization_Record.fromPartial({
+  unit: 'u1',
+  materialization: 'materializedSegments/sticky',
+  rule: 'flags/sticky/rules/paused',
+  variant: 'flags/sticky/variants/sticky',
+});
+
+/** A promise and its resolve function, to hold a store read open. */
+function gate() {
+  let open!: () => void;
+  const promise = new Promise<void>(r => (open = r));
+  return { promise, open };
+}
+
+describe('validateModule', () => {
+  it('accepts the single-threaded module', () => {
+    expect(() => validateModule(flagModule)).not.toThrow();
+  });
+
+  it('rejects the threaded module', () => {
+    expect(() => validateModule(threadedModule)).toThrow(InvalidModuleError);
+    expect(() => validateModule(threadedModule)).toThrow(/host\.memory/);
+  });
+
+  it('rejects a module that is not a flag module', () => {
+    expect(() => validateModule(filterModule)).toThrow(/missing function export resolve_process_start/);
+  });
+});
+
+describe('Resolver', () => {
+  it('resolves a plain flag', async () => {
+    const { resolver } = newResolver();
+    const store = new FakeStore();
+    const response = await resolver.resolve(request('u1', 'flags/plain'), ctx, store);
+    expect(response.resolvedFlags).toHaveLength(1);
+    const [flag] = response.resolvedFlags;
+    expect(flag?.flag).toBe('flags/plain');
+    expect(flag?.variant).toBe('flags/plain/variants/on');
+    expect(flag?.reason).toBe(ResolveReason.RESOLVE_REASON_MATCH);
+    expect(flag?.value).toMatchObject({ enabled: true, message: 'hello', count: 42, nested: { label: 'inner' } });
+    expect(store.reads).toBe(0);
+    expect(store.writes).toEqual([]);
+  });
+
+  it('rejects an unknown client secret', async () => {
+    const { resolver } = newResolver();
+    const error = await resolver
+      .resolve(request('u1', 'flags/plain', true, 'nope'), ctx, new FakeStore())
+      .catch(e => e);
+    expect(error).toBeInstanceOf(ResolveError);
+    expect((error as ResolveError).code).toBe(ResolveProcessResponse_Error_Code.UNAUTHENTICATED);
+  });
+
+  describe('materializations', () => {
+    it('reads the store and resumes, with or without a record', async () => {
+      const { resolver } = newResolver();
+      for (const [records, variant] of [
+        [[stickyRecord], 'flags/sticky/variants/sticky'],
+        [[], 'flags/sticky/variants/fresh'],
+      ] as const) {
+        const store = new FakeStore([...records]);
+        const response = await resolve(resolver, 'u1', 'flags/sticky', true, store);
+        expect(store.reads).toBe(1);
+        expect(response.resolvedFlags[0]?.variant).toBe(variant);
+      }
+      expect(resolver.discardCalls()).toBe(0);
+    });
+
+    it('resolves without materializations when there is no store', async () => {
+      const { resolver } = newResolver();
+      const response = await resolver.resolve(request('u1', ['flags/sticky', 'flags/plain']), ctx);
+      const byFlag = Object.fromEntries(response.resolvedFlags.map(f => [f.flag, f]));
+      expect(byFlag['flags/sticky']?.reason).toBe(ResolveReason.RESOLVE_REASON_MATERIALIZATION_NOT_SUPPORTED);
+      expect(byFlag['flags/sticky']?.variant).toBe('');
+      expect(byFlag['flags/plain']?.variant).toBe('flags/plain/variants/on');
+      expect(resolver.discardCalls()).toBe(0);
+    });
+
+    it('resolves without materializations when the store read fails, and reports it', async () => {
+      const { resolver, failures } = newResolver({ module: intakeModule });
+      const store = new FakeStore([], () => {
+        throw new Error('kv down');
+      });
+      const response = await resolve(resolver, 'u1', 'flags/intake', true, store);
+      expect(response.resolvedFlags[0]?.reason).toBe(ResolveReason.RESOLVE_REASON_MATERIALIZATION_NOT_SUPPORTED);
+      expect(store.writes).toEqual([]); // an outage must not overwrite the real assignment
+      expect(failures).toHaveLength(1);
+      expect(String(failures[0])).toMatch(/materialization read failed/);
+      expect(resolver.discardCalls()).toBe(0);
+    });
+
+    it('writes the assignment of a new unit, and keeps a recorded one', async () => {
+      const { resolver } = newResolver({ module: intakeModule });
+      const fresh = new FakeStore();
+      const first = await resolve(resolver, 'u1', 'flags/intake', true, fresh);
+      const variant = first.resolvedFlags[0]?.variant;
+      expect(variant).toMatch(/^flags\/intake\/variants\/[ab]$/);
+      expect(fresh.writes).toEqual([
+        { unit: 'u1', materialization: 'materializedSegments/intake', rule: 'flags/intake/rules/experiment', variant },
+      ]);
+
+      const other = variant === 'flags/intake/variants/a' ? 'flags/intake/variants/b' : 'flags/intake/variants/a';
+      const recorded = new FakeStore([{ ...fresh.writes[0]!, variant: other }]);
+      const again = await resolve(resolver, 'u1', 'flags/intake', true, recorded);
+      expect(again.resolvedFlags[0]?.variant).toBe(other);
+      expect(recorded.writes).toEqual([]);
+    });
+
+    it('does not wait for writes, and reports a write that throws', async () => {
+      const { resolver, failures } = newResolver({ module: intakeModule });
+      const store: MaterializationStore = {
+        read: async () => [],
+        write: () => {
+          throw new Error('store full');
+        },
+      };
+      expect((await resolver.resolve(request('u1', 'flags/intake'), ctx, store)).resolvedFlags).toHaveLength(1);
+      expect(String(failures[0])).toMatch(/materialization write failed/);
+    });
+
+    it('interleaves suspended resolves', async () => {
+      const { resolver } = newResolver();
+      const held = gate();
+      const slow = resolve(resolver, 'u1', 'flags/sticky', true, new FakeStore([stickyRecord], () => held.promise));
+      const fast = await resolve(resolver, 'u1', 'flags/sticky', true, new FakeStore());
+      expect(fast.resolvedFlags[0]?.variant).toBe('flags/sticky/variants/fresh');
+      expect((await resolve(resolver, 'u2', 'flags/plain')).resolvedFlags).toHaveLength(1);
+      held.open();
+      expect((await slow).resolvedFlags[0]?.variant).toBe('flags/sticky/variants/sticky');
+      expect(resolver.discardCalls()).toBe(0);
+    });
+  });
+
+  describe('logs', () => {
+    it('emits logs on flush', async () => {
+      const { resolver, logs } = newResolver();
+      await resolve(resolver, 'u1', 'flags/plain');
+      expect(flushAssigned(resolver, logs)).toBe(1);
+      expect(flushAssigned(resolver, logs)).toBe(0);
+    });
+
+    it('flushes on its own high-water mark', async () => {
+      const { resolver, logs } = newResolver();
+      for (let i = 0; i < 5000 && logs.length === 0; i++) await resolve(resolver, `u${i}`, 'flags/plain');
+      expect(logs.length).toBeGreaterThan(0);
+      for (const b of logs) expect(b.length).toBeLessThanOrEqual(512 * 1024);
+    });
+
+    it('hands a delivery to the waitUntil of the call that emitted it', async () => {
+      const delivery = Promise.resolve();
+      const { resolver } = newResolver({ writeLogs: () => delivery });
+      await resolve(resolver, 'u1', 'flags/plain');
+      const held: Promise<unknown>[] = [];
+      const other: Promise<unknown>[] = [];
+      await resolver.resolve(request('u2', 'flags/plain'), { waitUntil: p => other.push(p) });
+      resolver.flushLogs({ waitUntil: p => held.push(p) });
+      expect(held).toEqual([delivery]);
+      expect(other).toEqual([]);
+    });
+
+    it('dedupes exposures with the dedupe filter', async () => {
+      const { resolver, logs } = newResolver();
+      await resolve(resolver, 'u1', 'flags/plain');
+      await resolve(resolver, 'u1', 'flags/plain');
+      expect(flushAssigned(resolver, logs)).toBe(1);
+    });
+
+    it('honours NEVER_SEEN and ALWAYS_SEEN', async () => {
+      for (const [filter, want] of [
+        [NEVER_SEEN, 2],
+        [ALWAYS_SEEN, 0],
+      ] as const) {
+        const { resolver, logs } = newResolver({ applyFilter: filter });
+        await resolve(resolver, 'u1', 'flags/plain');
+        await resolve(resolver, 'u1', 'flags/plain');
+        expect(flushAssigned(resolver, logs)).toBe(want);
+      }
+    });
+
+    it('applies flags from a deferred resolve token', async () => {
+      const { resolver, logs } = newResolver();
+      const response = await resolve(resolver, 'u1', 'flags/plain', false);
+      expect(flushAssigned(resolver, logs)).toBe(0);
+      resolver.applyFlags(
+        ApplyFlagsRequest.fromPartial({
+          flags: [{ flag: 'flags/plain' }],
+          clientSecret: 'test-secret',
+          resolveToken: response.resolveToken,
+        }),
+        ctx,
+      );
+      expect(flushAssigned(resolver, logs)).toBe(1);
+    });
+
+    it('rejects apply with an unknown client secret', async () => {
+      const { resolver } = newResolver();
+      const response = await resolve(resolver, 'u1', 'flags/plain', false);
+      const apply = ApplyFlagsRequest.fromPartial({
+        flags: [{ flag: 'flags/plain' }],
+        clientSecret: 'nope',
+        resolveToken: response.resolveToken,
+      });
+      expect(() => resolver.applyFlags(apply, ctx)).toThrow(ResolveError);
+    });
+
+    it('reports a failing log receiver and keeps resolving', async () => {
+      const writeLogs = vi.fn(() => {
+        throw new Error('boom');
+      });
+      const { resolver, failures } = newResolver({ writeLogs });
+      await resolve(resolver, 'u1', 'flags/plain');
+      resolver.flushLogs(ctx);
+      expect(writeLogs).toHaveBeenCalled();
+      expect(failures).toHaveLength(1);
+      expect((await resolve(resolver, 'u2', 'flags/plain')).resolvedFlags).toHaveLength(1);
+    });
+
+    it('does nothing on flush before the first call', () => {
+      const { resolver, logs } = newResolver();
+      resolver.flushLogs(ctx);
+      expect(logs).toEqual([]);
+      expect(resolver.memoryBytes()).toBe(0);
+    });
+  });
+
+  describe('traps', () => {
+    function trappingResolver() {
+      let trapping = false;
+      const applyFilter: Filter = fp => (trapping ? trap(fp) : NEVER_SEEN(fp));
+      return { ...newResolver({ applyFilter }), setTrapping: (on: boolean) => (trapping = on) };
+    }
+
+    it('drops the instance and recovers on the next call', async () => {
+      const { resolver, poisons, setTrapping } = trappingResolver();
+      await resolve(resolver, 'u1', 'flags/plain');
+      setTrapping(true);
+      await expect(resolve(resolver, 'u2', 'flags/plain')).rejects.toThrow(PoisonedError);
+      expect(poisons).toHaveLength(1);
+      setTrapping(false);
+      expect((await resolve(resolver, 'u3', 'flags/plain')).resolvedFlags).toHaveLength(1);
+    });
+
+    it('fails a resolve suspended across a trap, without discarding', async () => {
+      const { resolver, setTrapping } = trappingResolver();
+      const held = gate();
+      const suspended = resolve(resolver, 'u1', 'flags/sticky', true, new FakeStore([], () => held.promise));
+      setTrapping(true);
+      await expect(resolve(resolver, 'u2', 'flags/plain')).rejects.toThrow(PoisonedError);
+      setTrapping(false);
+      held.open();
+      await expect(suspended).rejects.toThrow(/trapped while the resolve was suspended/);
+      expect(resolver.discardCalls()).toBe(0);
+    });
+  });
+
+  describe('warm', () => {
+    it('instantiates the module and unpacks once per instance', () => {
+      const { resolver } = newResolver();
+      resolver.warm();
+      const warmed = resolver.memoryBytes();
+      expect(warmed).toBeGreaterThan(0);
+      resolver.warm();
+      expect(resolver.memoryBytes()).toBe(warmed);
+    });
+
+    it('is not needed to resolve', async () => {
+      const { resolver } = newResolver();
+      expect((await resolve(resolver, 'u1', 'flags/plain')).resolvedFlags).toHaveLength(1);
+    });
+  });
+
+  it('reports metrics', async () => {
+    const { resolver } = newResolver();
+    await resolve(resolver, 'u1', 'flags/plain');
+    expect(resolver.metrics()).toContain('confidence_');
+    expect(resolver.memoryBytes()).toBeGreaterThan(0);
+  });
+});
+
+describe('dedupeFilter', () => {
+  it('admits a fingerprint once', () => {
+    const seen = dedupeFilter(filterModule, 1);
+    expect(seen(42n)).toBe(0);
+    expect(seen(42n)).toBe(1);
+    expect(seen(0n)).toBe(0);
+    expect(seen(0n)).toBe(1);
+  });
+
+  it('rejects a bad page count', () => {
+    expect(() => dedupeFilter(filterModule, 0)).toThrow(/positive integer/);
+  });
+});

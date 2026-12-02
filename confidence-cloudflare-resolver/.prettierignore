@@ -1,0 +1,5 @@
+worker/proto
+node_modules
+build
+*.md
+package-lock.json

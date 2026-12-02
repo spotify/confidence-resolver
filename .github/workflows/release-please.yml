@@ -23,6 +23,9 @@ jobs:
     outputs:
       java_provider_release_created: ${{ steps.releasemanifest.outputs['openfeature-provider/java--release_created'] }}
       java_provider_tag_name: ${{ steps.releasemanifest.outputs['openfeature-provider/java--tag_name'] }}
+      cloudflare_release_created: ${{ steps.releasemanifest.outputs['confidence-cloudflare-resolver--release_created'] }}
+      cloudflare_tag_name: ${{ steps.releasemanifest.outputs['confidence-cloudflare-resolver--tag_name'] }}
+      cloudflare_version: ${{ steps.releasemanifest.outputs['confidence-cloudflare-resolver--version'] }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
@@ -85,3 +88,98 @@ jobs:
             maven_settings=${{ runner.temp }}/maven_settings.xml
             gpg_private_key=${{ runner.temp }}/gpg_private_key.asc
             gpg_pass=${{ runner.temp }}/gpg_pass.txt
+
+  # The deployer image, per platform by digest, then one multi-platform tag. Release candidates
+  # are tagged with their release tag only: `latest` belongs to main's releases, which existing
+  # deployments pull.
+  publish-cloudflare-deployer-image:
+    needs: release
+    if: ${{ needs.release.outputs.cloudflare_release_created == 'true' }}
+    runs-on: ${{ matrix.runner }}
+    environment: deployment
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          ref: ${{ needs.release.outputs.cloudflare_tag_name }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          target: confidence-cloudflare-resolver.deployer
+          # The deployed Worker reports it; a new version redeploys an unchanged module.
+          build-args: |
+            DEPLOYER_VERSION=${{ needs.release.outputs.cloudflare_version }}
+          platforms: ${{ matrix.platform }}
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository }}/cache:next
+          outputs: type=image,name=ghcr.io/${{ github.repository_owner }}/confidence-cloudflare-deployer,push-by-digest=true,name-canonical=true,push=true
+
+      - name: Export digest
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          digest="${{ steps.build.outputs.digest }}"
+          touch "$RUNNER_TEMP/digests/${digest#sha256:}"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: deployer-digest-${{ matrix.runner }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-cloudflare-deployer-manifest:
+    needs: [release, publish-cloudflare-deployer-image]
+    runs-on: ubuntu-latest
+    environment: deployment
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: deployer-digest-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create the multi-platform tag
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/confidence-cloudflare-deployer
+          TAG: ${{ needs.release.outputs.cloudflare_tag_name }}
+        run: |
+          docker buildx imagetools create -t "$IMAGE:$TAG" $(printf "$IMAGE@sha256:%s " *)

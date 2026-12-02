@@ -101,11 +101,81 @@ RUN --mount=type=secret,id=maven_settings \
     mvn -s /run/secrets/maven_settings --batch-mode -DskipTests deploy
 
 # ==============================================================================
+# Cloudflare resolver (Worker and deployer)
+# ==============================================================================
+# Debian, not Alpine: wrangler's workerd is built for glibc.
+FROM node:22-bookworm-slim AS confidence-cloudflare-resolver.base
+
+RUN apt-get update && apt-get install -y --no-install-recommends make ca-certificates && rm -rf /var/lib/apt/lists/* \
+    && corepack enable
+
+# The repository layout: the tests read openfeature-provider/testdata by relative path.
+WORKDIR /src/confidence-cloudflare-resolver
+
+COPY confidence-cloudflare-resolver/package.json confidence-cloudflare-resolver/yarn.lock confidence-cloudflare-resolver/.yarnrc.yml ./
+RUN yarn install --immutable
+
+COPY openfeature-provider/testdata/ /src/openfeature-provider/testdata/
+COPY confidence-cloudflare-resolver/Makefile confidence-cloudflare-resolver/tsconfig.json \
+     confidence-cloudflare-resolver/vitest.config.ts confidence-cloudflare-resolver/vitest.e2e.config.ts \
+     confidence-cloudflare-resolver/prettier.config.cjs confidence-cloudflare-resolver/.prettierignore ./
+COPY confidence-cloudflare-resolver/worker/ ./worker/
+COPY confidence-cloudflare-resolver/deploy/ ./deploy/
+COPY confidence-cloudflare-resolver/e2e/ ./e2e/
+
+FROM confidence-cloudflare-resolver.base AS confidence-cloudflare-resolver.build
+RUN make build
+
+FROM confidence-cloudflare-resolver.build AS confidence-cloudflare-resolver.test
+RUN make test
+
+FROM confidence-cloudflare-resolver.build AS confidence-cloudflare-resolver.lint
+RUN make lint
+
+# The customer-facing image: one deployer run per container. See deploy/ and the README.
+# Production dependencies only (wrangler, which bundles worker/ at deploy time), as the node user:
+# the deployer writes its output into build/.
+FROM node:22-bookworm-slim AS confidence-cloudflare-resolver.deployer
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
+    && corepack enable
+WORKDIR /src/confidence-cloudflare-resolver
+RUN chown node:node /src/confidence-cloudflare-resolver
+USER node
+COPY --chown=node:node confidence-cloudflare-resolver/package.json confidence-cloudflare-resolver/yarn.lock confidence-cloudflare-resolver/.yarnrc.yml ./
+RUN yarn workspaces focus --production && yarn cache clean --all
+COPY --chown=node:node confidence-cloudflare-resolver/worker/ ./worker/
+COPY --chown=node:node --from=confidence-cloudflare-resolver.build /src/confidence-cloudflare-resolver/build/deployer.mjs ./build/
+ARG DEPLOYER_VERSION=dev
+ENV DEPLOYER_VERSION=${DEPLOYER_VERSION}
+CMD ["node", "build/deployer.mjs"]
+
+# Checks that the deployer image can bundle the Worker: a wrangler dry run, on a fixture module.
+FROM confidence-cloudflare-resolver.deployer AS confidence-cloudflare-resolver.deployer_check
+COPY openfeature-provider/testdata/modules/basic-st.wasm ./build/module.wasm
+RUN printf 'name = "check"\nmain = "../worker/index.ts"\ncompatibility_date = "2025-01-28"\n' > build/check.toml \
+    && WRANGLER_SEND_METRICS=false yarn wrangler deploy --dry-run --outdir build/check -c build/check.toml
+
+# Runs the deployer's offline build and the resulting Worker under wrangler dev (with the dev
+# dependencies the tests need; deployer_check covers the production image). The built module embeds
+# the client secret: wrangler's state and temp files live on tmpfs, and the build's output is
+# removed in the same step, so none of it reaches a layer.
+FROM confidence-cloudflare-resolver.build AS confidence-cloudflare-resolver.test_e2e
+RUN --mount=type=secret,id=confidence_client_secret \
+    --mount=type=secret,id=confidence_client_encryption_key \
+    --mount=type=tmpfs,target=/tmp \
+    --mount=type=tmpfs,target=/root/.config/.wrangler \
+    --mount=type=tmpfs,target=/src/confidence-cloudflare-resolver/build/.wrangler \
+    CONFIDENCE_CLIENT_SECRET=$(cat /run/secrets/confidence_client_secret) \
+    CONFIDENCE_CLIENT_ENCRYPTION_KEY=$(cat /run/secrets/confidence_client_encryption_key) \
+    make test-e2e; status=$?; rm -f build/module.wasm build/deploy.wrangler.toml; exit $status
+
+# ==============================================================================
 # E2E - end-to-end tests against the Confidence backend (needs secrets)
 # ==============================================================================
 FROM scratch AS e2e
 COPY --from=openfeature-provider-go.test_e2e /src/openfeature-provider/go/go.mod /markers/test-e2e-openfeature-go
 COPY --from=openfeature-provider-java.test_e2e /src/openfeature-provider/java/pom.xml /markers/test-e2e-openfeature-java
+COPY --from=confidence-cloudflare-resolver.test_e2e /src/confidence-cloudflare-resolver/package.json /markers/test-e2e-cloudflare-resolver
 
 # ==============================================================================
 # All - Build and validate everything (default target)
@@ -116,3 +186,6 @@ COPY --from=openfeature-provider-go.lint /src/openfeature-provider/go/go.mod /ma
 COPY --from=openfeature-provider-java.build /src/openfeature-provider/java/pom.xml /markers/build-openfeature-java
 COPY --from=openfeature-provider-java.test /src/openfeature-provider/java/pom.xml /markers/test-openfeature-java
 COPY --from=openfeature-provider-java.lint /src/openfeature-provider/java/pom.xml /markers/lint-openfeature-java
+COPY --from=confidence-cloudflare-resolver.test /src/confidence-cloudflare-resolver/package.json /markers/test-cloudflare-resolver
+COPY --from=confidence-cloudflare-resolver.lint /src/confidence-cloudflare-resolver/package.json /markers/lint-cloudflare-resolver
+COPY --from=confidence-cloudflare-resolver.deployer_check /src/confidence-cloudflare-resolver/package.json /markers/deployer-check-cloudflare-resolver
