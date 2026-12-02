@@ -166,6 +166,22 @@ every request and answers `401 UNAUTHENTICATED` for an unknown one: the secret i
 flag module to resolve against. Keep it as a Worker secret and resolve server-side; it must never
 reach the browser.
 
+**OpenFeature:** the resolver also works behind the official OpenFeature provider,
+[`@spotify-confidence/openfeature-server-provider`](https://www.npmjs.com/package/@spotify-confidence/openfeature-server-provider):
+`createConfidenceServerProvider({ clientSecret, resolveBaseUrl, applyBaseUrl, fetchImplementation, timeout })`,
+with both URLs pointing at the Worker and `fetchImplementation` set to the service-binding fetch
+from above. Two things to know in a Worker: the provider wraps the deprecated `Confidence` class
+and fires applies in the background right after each resolve, which a Worker silently drops unless
+`waitUntil: p => ctx.waitUntil(p)` is threaded into `Confidence.create` and the built instance is
+passed to the `createConfidenceServerProvider(confidence)` overload; and each flag evaluation
+costs one resolve plus one apply, while every resolve requests the whole bundle (`flags: []`), so
+N evaluated flags mean 2N binding calls. When several flags share one evaluation context, a thin
+custom Provider over the stateless `ConfidenceClient` fits better: one bundle resolve per context
+(cache the in-flight promise, not the result, so concurrent evaluations share one resolve) and one
+explicit batched apply wired to `waitUntil`. The reference Pages example app compares both shapes:
+`functions/api/of-flags.ts` (official provider) and `functions/api/of-client-flags.ts` (custom
+bridge).
+
 Note that each call through a binding counts as a Worker request on your Cloudflare plan.
 
 **HTTP:** the Worker also answers on its workers.dev URL and any routes you add, for callers
@@ -214,6 +230,11 @@ curl -X POST 'https://confidence-cloudflare-resolver.example.workers.dev/v1/flag
 - Flag ids carry a `flags/` prefix (`my-flag` resolves as `flags/my-flag`), and variants are
   `flags/<name>/variants/<variant>`. An empty `flags` array resolves every flag available to the
   secret.
+- Flag names must not contain dots: SDK evaluation splits a flag key at the first dot into flag
+  name and property path (`my-flag.title` evaluates the path `title` of the flag `my-flag`), so a
+  flag named `my.flag` is looked up as `my` and fails with `FLAG_NOT_FOUND`. Flag ids from the
+  Confidence console are dot-free; keep mock and raw-HTTP flag names dot-free too, so the resolved
+  flags evaluate correctly in any SDK.
 - `reason` is a `ResolveReason` name (`RESOLVE_REASON_MATCH`, `RESOLVE_REASON_NO_SEGMENT_MATCH`,
   `RESOLVE_REASON_MATERIALIZATION_NOT_SUPPORTED`, …); the full list is in
   [`types.proto`](../openfeature-provider/proto/confidence/flags/resolver/v1/types.proto).
