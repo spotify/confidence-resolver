@@ -79,26 +79,25 @@ def test_float_kind_accepts_an_int_default():
     )
 
 
-def test_object_default_schema_is_inferred_recursively():
-    default = {"b": True, "s": "x", "i": 1, "f": 1.5, "n": {"label": "l"}}
+def test_object_default_schema_covers_bools_strings_and_nested_dicts_but_not_numbers():
+    default = {"b": True, "s": "x", "i": 1, "f": 1.5, "n": {"label": "l", "c": 2}}
     value, schema = encode_default(default, Kind.OBJECT)
-    assert value.struct_value.fields["i"].number_value == 1
+    # the default sent covers exactly the described fields, which the module checks against
+    assert set(value.struct_value.fields) == {"b", "s", "n"}
+    assert set(value.struct_value.fields["n"].struct_value.fields) == {"label"}
     fields = schema.struct_schema.schema
     kinds = {k: v.WhichOneof("schema_type") for k, v in fields.items()}
     assert kinds == {
         "b": "bool_schema",
         "s": "string_schema",
-        "i": "int_schema",
-        "f": "double_schema",
         "n": "struct_schema",
     }
-    assert fields["n"].struct_schema.schema["label"].WhichOneof("schema_type") == (
-        "string_schema"
-    )
+    assert set(fields["n"].struct_schema.schema) == {"label"}
 
 
 @pytest.mark.parametrize(
-    "default", [{}, {"a": None}, {"a": [1]}, {"a": {"b": None}}, {"a": {}}]
+    "default",
+    [{}, {"a": None}, {"a": [1]}, {"a": {"b": None}}, {"a": {}}, {"n": 1, "f": 2.5}],
 )
 def test_object_default_that_cannot_be_described_sends_no_schema(default):
     _, schema = encode_default(default, Kind.OBJECT)
@@ -178,3 +177,14 @@ def test_decode_object_recurses_with_every_kind():
 def test_default_of_the_wrong_type_is_a_type_mismatch(kind, default):
     with pytest.raises(TypeMismatchError):
         encode_default(default, kind)
+
+
+def test_undescribable_values_are_left_out_of_a_partial_schema():
+    value, schema = encode_default({"a": None, "b": "x", "c": [1]}, Kind.OBJECT)
+    assert list(schema.struct_schema.schema) == ["b"]
+    assert list(value.struct_value.fields) == ["b"]
+
+
+def test_default_without_a_schema_is_sent_whole():
+    value, schema = encode_default({"n": 1, "f": 2.5}, Kind.OBJECT)
+    assert schema is None and set(value.struct_value.fields) == {"n", "f"}

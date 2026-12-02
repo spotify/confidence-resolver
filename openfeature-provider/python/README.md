@@ -194,11 +194,18 @@ and releases the flag module. Always shut down before the process exits, or buff
 - **Redirects are never followed** on any request to Confidence, including the module download.
 - **Defaults are type-checked in Python terms.** Integers must fit in 64 bits, a `None` default for a
   typed flag is a `TYPE_MISMATCH`, and an object default must be a `dict` (a list is a
-  `TYPE_MISMATCH`). The schema sent to the module is inferred from a dict default (bool, str, int,
-  float, nested dicts); a default that can't be described (empty, or holding `None` or a list) is
-  evaluated without one.
-- **Store writes** run on one background thread; at most 64 batches wait, and further ones are
-  dropped with a warning. The hosted store's timeouts (2 s reads, 5 s writes) aren't configurable.
+  `TYPE_MISMATCH`). For a `dict` default the module also checks the fields of a schema inferred from
+  it, but only booleans, strings and nested dicts: numbers are left out, because Python code mixes
+  `0` and `0.0` while the module distinguishes integer and double fields. A bool or string key that
+  the flag doesn't have is therefore a `TYPE_MISMATCH` (as with a Go struct), while a partial dict
+  is fine. Values that can't be described (`None`, lists) are left out too; a default with nothing
+  describable is evaluated without a schema.
+- **Store writes can be dropped.** They run on one background thread. If the store falls so far
+  behind that 1024 batches are waiting, further writes are dropped, which means **sticky assignments
+  in them are lost** and those units may get a different variant later. Go and Java never drop
+  writes; they let memory grow instead. A dropped write is counted in
+  `ConfidenceProvider.dropped_writes` and logged once per burst. Keep your store fast or watch the
+  counter. The hosted store's timeouts (2 s reads, 5 s writes) aren't configurable.
 - No direct `resolve()` / `apply_flags()` and no Prometheus metrics yet.
 
 ## License

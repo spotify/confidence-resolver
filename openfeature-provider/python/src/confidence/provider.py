@@ -46,7 +46,7 @@ T = TypeVar("T")
 
 _CLOSE_TIMEOUT = 10.0
 _WRITE_DRAIN_TIMEOUT = 5.0
-_MAX_PENDING_WRITES = 64
+_MAX_PENDING_WRITES = 1024
 
 _ResolveReason = resolver_pb.ResolveReason
 _REASONS = {
@@ -118,6 +118,8 @@ class ConfidenceProvider(AbstractProvider):
             max_workers=1, thread_name_prefix="confidence-materialization-writes"
         )
         self._pending_writes: set["concurrent.futures.Future[None]"] = set()
+        self._drop_logged = False
+        self.dropped_writes = 0  # store writes dropped because the store fell behind
         self._shutdown_lock = threading.Lock()
         self._shut_down = False
         self._track_warned = False
@@ -388,7 +390,13 @@ class ConfidenceProvider(AbstractProvider):
         if not writes:
             return
         if len(self._pending_writes) >= _MAX_PENDING_WRITES:
-            self._logger.warning("materialization write dropped: store is too slow")
+            self.dropped_writes += 1
+            if not self._drop_logged:  # once per burst, not once per write
+                self._drop_logged = True
+                self._logger.warning(
+                    "materialization write dropped: the store is too slow, so sticky "
+                    "assignments may be lost (see ConfidenceProvider.dropped_writes)"
+                )
             return
         batch = list(writes)
         try:
@@ -396,7 +404,12 @@ class ConfidenceProvider(AbstractProvider):
         except RuntimeError:  # executor already shut down
             return
         self._pending_writes.add(future)
-        future.add_done_callback(self._pending_writes.discard)
+        future.add_done_callback(self._write_done)
+
+    def _write_done(self, future: "concurrent.futures.Future[None]") -> None:
+        self._pending_writes.discard(future)
+        if not self._pending_writes:
+            self._drop_logged = False
 
     def _write(self, batch: List[Any]) -> None:
         try:

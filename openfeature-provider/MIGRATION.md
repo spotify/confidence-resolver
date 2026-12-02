@@ -86,7 +86,8 @@ Python is a breaking rewrite. Install release candidates with `pip install --pre
 - **`SnapshotConfig` and `get_prometheus_metrics` are removed.**
 - **Defaults are checked.** 0.15 never type-checked object defaults. In 0.16 a list default for an
   object evaluation and a `None` default for a typed flag are a `TYPE_MISMATCH`, and a `dict` default
-  sends an inferred schema, so the module type-checks its fields.
+  sends an inferred schema (booleans, strings and nested dicts), so the module type-checks those
+  fields.
 - **Store operation types are renamed** to match Go (`VariantReadOp` -> `ReadOpVariant`,
   `InclusionReadOp` -> `ReadOpInclusion`, `VariantReadResult` -> `ReadResultVariant`,
   `InclusionReadResult` -> `ReadResultInclusion`, `VariantWriteOp` -> `WriteOpVariant`), and their

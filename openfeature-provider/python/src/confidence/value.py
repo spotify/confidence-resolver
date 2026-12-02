@@ -102,9 +102,13 @@ def encode_default(
         if not isinstance(default, Mapping):
             raise TypeMismatchError("default value is not an object")
         try:
-            return to_value(default), _struct_schema(default)
+            value = to_value(default)
         except InvalidContextError as e:
             raise TypeMismatchError(f"default value: {e}") from None
+        described = _describe(default)
+        if described is None:
+            return value, None
+        return struct_pb2.Value(struct_value=described[0]), described[1]
     schema = types_pb2.FlagSchema()
     # bool is a subclass of int, so it must be excluded from the numeric kinds.
     if kind is Kind.BOOLEAN and isinstance(default, bool):
@@ -134,28 +138,30 @@ def encode_default(
     raise TypeMismatchError(f"default value is not a {kind.value}")
 
 
-def _struct_schema(value: Mapping[str, Any]) -> Optional[types_pb2.FlagSchema]:
-    """Infers the schema of a dict default, like Go's struct defaults.
+def _describe(
+    value: Mapping[str, Any],
+) -> Optional[Tuple[struct_pb2.Struct, types_pb2.FlagSchema]]:
+    """Infers a partial schema of a dict default and the part of the default it covers.
 
-    Returns None when it can't be described (empty, or a None or list value anywhere), so
-    the module then evaluates without a schema.
+    The module checks the default against the schema, so both must describe the same fields.
+    Numbers are left out: Python code mixes 0 and 0.0 freely, but the module distinguishes
+    integer and double fields. Values that can't be described (None, lists, dicts without
+    describable fields) are left out too. Returns None when nothing is left.
     """
+    struct = struct_pb2.Struct()
     schema = types_pb2.FlagSchema()
     fields = schema.struct_schema.schema
     for name, v in value.items():
         if isinstance(v, bool):
             fields[name].bool_schema.SetInParent()
+            struct.fields[name].bool_value = v
         elif isinstance(v, str):
             fields[name].string_schema.SetInParent()
-        elif isinstance(v, int):
-            fields[name].int_schema.SetInParent()
-        elif isinstance(v, float):
-            fields[name].double_schema.SetInParent()
-        elif isinstance(v, Mapping) and (nested := _struct_schema(v)) is not None:
-            fields[name].CopyFrom(nested)
-        else:
-            return None
-    return schema if fields else None
+            struct.fields[name].string_value = v
+        elif isinstance(v, Mapping) and (nested := _describe(v)) is not None:
+            fields[name].CopyFrom(nested[1])
+            struct.fields[name].struct_value.CopyFrom(nested[0])
+    return (struct, schema) if fields else None
 
 
 def decode(value: struct_pb2.Value, kind: Kind, default: Any) -> Any:

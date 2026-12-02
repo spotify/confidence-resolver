@@ -346,6 +346,10 @@ def test_object_default_schema_lets_the_module_type_check_fields(provider):
     default = {"enabled": False, "message": "", "count": 0, "ratio": 0.0}
     d = provider.resolve_object_details("plain", default, USER)
     assert d.error_code is None and d.value["count"] == 42.0
+    # ints and floats are interchangeable in a dict: the schema doesn't pin them
+    for mixed in ({"ratio": 0}, {"count": 0.0}, {"count": 0, "ratio": 0}):
+        d = provider.resolve_object_details("plain", mixed, USER)
+        assert d.error_code is None, mixed
     wrong = {"enabled": "no"}  # the flag's field is a bool
     d = provider.resolve_object_details("plain", wrong, USER)
     assert d.error_code == ErrorCode.TYPE_MISMATCH and d.value == wrong
@@ -367,13 +371,17 @@ def test_pending_store_writes_are_bounded(backend, caplog):
     rec = api_pb2.Materialization.Record(
         unit="u", materialization="m", rule="r", variant="v"
     )
-    with caplog.at_level(logging.WARNING, logger="confidence-test"):
-        for _ in range(70):
-            p._submit_writes([rec])
-    assert len(p._pending_writes) == 64
-    assert any("write dropped" in r.getMessage() for r in caplog.records)
-    release.set()
-    p.shutdown()
+    try:
+        with caplog.at_level(logging.WARNING, logger="confidence-test"):
+            for _ in range(1030):
+                p._submit_writes([rec])
+        assert len(p._pending_writes) == 1024
+        assert p.dropped_writes == 6
+        drops = [r for r in caplog.records if "write dropped" in r.getMessage()]
+        assert len(drops) == 1  # logged once per burst
+    finally:
+        release.set()
+        p.shutdown()
 
 
 def test_initialize_after_shutdown_is_fatal(backend):
