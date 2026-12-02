@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.20.0-rc1](https://github.com/spotify/confidence-resolver/compare/confidence-cloudflare-resolver-v0.19.0...confidence-cloudflare-resolver-v0.20.0-rc1) (2026-12-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cloudflare:** the Cloudflare resolver and deployer are rewritten on state-to-wasm modules, upgrading from the released deployer requires changes:
+    - the deployer now requires CONFIDENCE_CLIENT_ENCRYPTION_KEY (the flag module is encrypted with it)
+    - retired deployer settings are ignored with a warning: ENABLE_METRICS, ENABLE_APPLY_DEDUP, FLAG_LOG_SINK, FLAG_LOGS_QUEUE_COUNT, FLAG_LOGS_CONSUMER_CONCURRENCY, SKIP_PREFLIGHT_TEST, CONFIDENCE_RESOLVER_STATE_URL
+    - flag logs ship straight to Confidence ingestion: no more queues (the token no longer needs Workers Queues > Edit) and no metrics KV namespace, and the /v1/events:publish and /metrics endpoints are gone
+    - the deployer image is rebuilt from the TypeScript deployer and is tagged with release tags only, never latest 
+    - The Worker HTTP API, the sticky-assignment KV key format, the Worker name and the
+    resolve-token key are unchanged; see the README migration section.
+
+### Features
+
+* **cloudflare:** rewrite the resolver and deployer on state-to-wasm modules ([#728](https://github.com/spotify/confidence-resolver/issues/728)) ([a729445](https://github.com/spotify/confidence-resolver/commit/a729445afc847de16bb478d2c2fdda5d4fbba9e7))
+
 ## [0.19.0](https://github.com/spotify/confidence-resolver/compare/confidence-cloudflare-resolver-v0.18.1...confidence-cloudflare-resolver-v0.19.0) (2026-11-03)
 
 
