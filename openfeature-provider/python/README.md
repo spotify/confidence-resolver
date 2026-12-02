@@ -182,9 +182,15 @@ and releases the flag module. Always shut down before the process exits, or buff
   are serialized, which is as fast as a pool under the GIL.
 - **No interpreter option.** wasmtime-py always compiles to native code.
 - **Dedupe history is copied, not shared.** Go and Java keep one dedupe filter for the provider's
-  lifetime. A wasmtime memory belongs to one Store, so Python copies the filter into the new module
-  generation on a swap. Entries written while the old generation drains are lost, and a generation
-  rebuilt after a trap starts empty, so a few duplicate exposures can occur around those events.
+  lifetime, in a wasm shared memory that every module generation links to. wasmtime-py can't do that
+  yet: its `SharedMemory` support is broken in released versions
+  ([wasmtime-py#318](https://github.com/bytecodealliance/wasmtime-py/issues/318), fix in
+  [PR #354](https://github.com/bytecodealliance/wasmtime-py/pull/354)), which is also why this
+  provider runs the single-threaded module. Its filter uses an ordinary memory, which belongs to one
+  wasmtime Store, and each generation needs its own Store so the old module's memory is freed. So
+  Python copies the filter into the new generation on a swap. Entries written while the old
+  generation drains are lost, and a generation rebuilt after a trap starts empty, so a few duplicate
+  exposures can occur around those events.
 - **Redirects are never followed** on any request to Confidence, including the module download.
 - **Defaults are type-checked in Python terms.** Integers must fit in 64 bits, a `None` default for a
   typed flag is a `TYPE_MISMATCH`, and an object default must be a `dict` (a list is a
