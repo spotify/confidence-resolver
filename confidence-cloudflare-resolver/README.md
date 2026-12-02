@@ -120,10 +120,14 @@ lets your Worker call the resolver inside Cloudflare's network, without a trip o
 }
 ```
 
-With [`@spotify-confidence/sdk`](https://www.npmjs.com/package/@spotify-confidence/sdk):
+With [`@spotify-confidence/sdk`](https://www.npmjs.com/package/@spotify-confidence/sdk), use
+`ConfidenceClient`. Unlike the older `Confidence` class it is stateless: nothing to reuse or close,
+one per request is fine, `resolve` never rejects (a failure yields an errored bundle that
+[evaluates to defaults](https://github.com/spotify/confidence-sdk-js/blob/main/packages/sdk/README.md)),
+and deadlines and deferred apply are plain options:
 
 ```typescript
-import { Confidence } from '@spotify-confidence/sdk';
+import { ConfidenceClient } from '@spotify-confidence/sdk';
 
 interface Env {
   CONFIDENCE_CLIENT_SECRET: string;
@@ -131,23 +135,36 @@ interface Env {
 }
 
 export default {
-  async fetch(request, env, ctx): Promise<Response> {
-    const confidence = Confidence.create({
-      clientSecret: env.CONFIDENCE_CLIENT_SECRET,
-      environment: 'backend',
-      fetchImplementation: (req: Request) => env.CONFIDENCE.fetch(req),
-      timeout: 1000,
-      waitUntil: p => ctx.waitUntil(p),
+  async fetch(request, env): Promise<Response> {
+    const client = new ConfidenceClient({
+      flagClientSecret: env.CONFIDENCE_CLIENT_SECRET,
+      // Bindings route by binding, not by hostname, so any absolute URL works here.
+      baseUrl: 'https://confidence-cloudflare-resolver.example.workers.dev',
+      // Wrap the binding fetch in an arrow: passing the method itself detaches it from the
+      // binding, and Workers rejects the call with "Illegal invocation".
+      fetch: (...args) => env.CONFIDENCE.fetch(...args),
     });
-    const flag = await confidence.withContext({ targeting_key: 'user-123' }).evaluateFlag('my-flag', {});
-    return Response.json({ flag });
+    const bundle = await client.resolve([], { targeting_key: 'user-123' }, {
+      apply: false, // deferred apply: the exposure counts when the value is shown
+      signal: AbortSignal.timeout(1000),
+    });
+    return Response.json(bundle);
   },
 } satisfies ExportedHandler<Env>;
 ```
 
-- `fetchImplementation` sends resolves through the binding.
-- `waitUntil` keeps background calls (such as applies) alive after your response; without it they
-  are dropped.
+- `resolve([], …)` resolves every flag available to the secret in one call; the bundle is plain
+  JSON, so it can be forwarded to a browser, which evaluates it with `FlagBundle.evaluate` and
+  records exposures later with `client.apply(bundle.resolveToken, ['my-flag'])` (see
+  [deferred apply](#deferred-apply)). Fire-and-forget applies go through `ctx.waitUntil`; the
+  client keeps no background work of its own.
+- With the deployer's default `FORCE_APPLY=true` every resolve is applied regardless of the
+  request's `apply`.
+
+Your Worker needs `CONFIDENCE_CLIENT_SECRET` because the resolver validates the credential on
+every request and answers `401 UNAUTHENTICATED` for an unknown one: the secret is what selects the
+flag module to resolve against. Keep it as a Worker secret and resolve server-side; it must never
+reach the browser.
 
 Note that each call through a binding counts as a Worker request on your Cloudflare plan.
 
@@ -160,8 +177,118 @@ outside Cloudflare.
 |--------|------|-|
 | POST | `/v1/flags:resolve` | `ResolveFlagsRequest` → `ResolveFlagsResponse`, proto3 JSON |
 | POST | `/v1/flags:apply` | `ApplyFlagsRequest` with a resolve token from this Worker |
+| POST | `/v1/telemetry:upload` | Accepted and ignored, for SDKs that send telemetry |
 | GET | `/v1/state:etag` | `{ etag, version, memoryBytes }` of the deployed module |
 | OPTIONS | `*` | CORS preflight |
+
+Bodies and responses are proto3 JSON. A minimal resolve round trip:
+
+```bash
+curl -X POST 'https://confidence-cloudflare-resolver.example.workers.dev/v1/flags:resolve' \
+    -H 'Content-Type: application/json' \
+    -d '{
+      "flags": ["flags/my-flag"],
+      "evaluationContext": { "targeting_key": "user-123" },
+      "clientSecret": "<backend client secret>",
+      "apply": false
+    }'
+```
+
+```json
+{
+  "resolvedFlags": [
+    {
+      "flag": "flags/my-flag",
+      "variant": "flags/my-flag/variants/control",
+      "value": { "message": "control" },
+      "reason": "RESOLVE_REASON_MATCH",
+      "shouldApply": false,
+      "assignmentOrigin": "flags/my-flag/rules/zphggscnfdpvcp4jy5ui"
+    }
+  ],
+  "resolveToken": "SGFsbG8gd29ybGQ=",
+  "resolveId": "0b9e6c1a-4f2e-4b8a-9c3d-1e2f3a4b5c6d"
+}
+```
+
+- Flag ids carry a `flags/` prefix (`my-flag` resolves as `flags/my-flag`), and variants are
+  `flags/<name>/variants/<variant>`. An empty `flags` array resolves every flag available to the
+  secret.
+- `reason` is a `ResolveReason` name (`RESOLVE_REASON_MATCH`, `RESOLVE_REASON_NO_SEGMENT_MATCH`,
+  `RESOLVE_REASON_MATERIALIZATION_NOT_SUPPORTED`, …); the full list is in
+  [`types.proto`](../openfeature-provider/proto/confidence/flags/resolver/v1/types.proto).
+- `resolveToken` is base64. `/v1/flags:apply` takes it back with the flags to record and answers
+  `{}`:
+
+```bash
+curl -X POST 'https://confidence-cloudflare-resolver.example.workers.dev/v1/flags:apply' \
+    -H 'Content-Type: application/json' \
+    -d '{
+      "flags": [{ "flag": "flags/my-flag", "applyTime": "2026-12-02T10:15:00Z" }],
+      "clientSecret": "<backend client secret>",
+      "resolveToken": "<base64 token from the resolve>",
+      "sendTime": "2026-12-02T10:15:00Z"
+    }'
+```
+
+- `"apply": false` defers the exposure (see [deferred apply](#deferred-apply)); `"apply": true`
+  (what SDKs send by default) records it in the same call. Note the deployer's default
+  `FORCE_APPLY=true` applies every resolve regardless of the request.
+
+## Developing against the resolver locally
+
+Callers don't need a deployed Worker to develop against: run the resolver under `wrangler dev`
+next to your app's own `wrangler dev` or `wrangler pages dev`. A service binding in local dev
+connects across dev sessions by name, so the binding you declare for production points at the
+locally running resolver with no config changes (this also works from `vite dev`).
+
+1. **Build the Worker without deploying.** Run the deployer image in `NO_DEPLOY` mode: it fetches
+   your credential's module from the CDN and writes the Worker's generated config and module to
+   the image's `build/`. Mounting a directory over it puts the files on your host, and without
+   `CLOUDFLARE_API_TOKEN` the run makes no Cloudflare API calls:
+
+   ```bash
+   docker run --rm \
+       -v "$PWD/build:/src/confidence-cloudflare-resolver/build" \
+       -e NO_DEPLOY=1 \
+       -e CONFIDENCE_CLIENT_SECRET='…' \
+       -e CONFIDENCE_CLIENT_ENCRYPTION_KEY='…' \
+       ghcr.io/spotify/confidence-cloudflare-deployer:confidence-cloudflare-resolver-v<version>
+   ```
+
+2. **Run the generated config.** The config points `main` at `../worker/index.ts`, one directory
+   above the build output, so run it from a checkout of this repository at the tag matching the
+   deployer image (the [e2e tests](#building-and-testing) run exactly this from the repo root):
+
+   ```bash
+   # in a checkout of spotify/confidence-resolver, inside confidence-cloudflare-resolver/
+   yarn wrangler dev --config build/deploy.wrangler.toml --env-file build/local.env
+   ```
+
+   `wrangler dev` needs the two Worker secrets the deployer would otherwise upload (Node 22, yarn
+   4 through corepack):
+
+   ```bash
+   # build/local.env
+   # Any AES-128 key, base64 (openssl rand -base64 16):
+   RESOLVE_TOKEN_ENCRYPTION_KEY=…
+   # The module's real log token is a Worker secret the deployer never prints. A placeholder
+   # works: resolves succeed, only flag-log delivery fails.
+   CONFIDENCE_LOG_TOKEN=placeholder
+   # Keep those failed deliveries from reaching production ingestion at all:
+   CONFIDENCE_INGEST_URL=http://127.0.0.1:9/v1/flagLogs:write
+   ```
+
+   With `ENABLE_STICKY_ASSIGNMENTS` in the build, the KV binding gets a placeholder id that local
+   KV accepts, so sticky assignments work locally; seed one with `yarn wrangler kv key put
+   'mat:{unit}:{materialization}:{rule}' <variant> --binding CONFIDENCE_MATERIALIZATIONS_KV
+   --local --config build/deploy.wrangler.toml`.
+
+3. **Run your caller.** Start your app's `wrangler dev` or `wrangler pages dev`: its service
+   binding connects to the locally running resolver by name, using
+   `<prefix>-confidence-cloudflare-resolver` when you deploy with `WORKER_NAME_PREFIX`. Without a
+   locally running resolver, binding calls fail locally; callers over HTTP instead of a binding
+   point at `http://127.0.0.1:8787` (`wrangler dev`'s default port).
 
 ## Sticky assignments
 
@@ -172,7 +299,10 @@ Assignments are written after the response, and KV is eventually consistent: a u
 places within about a minute can be assigned twice before the first write is visible.
 
 Without it, flags that need sticky assignments resolve with reason
-`RESOLVE_REASON_MATERIALIZATION_NOT_SUPPORTED`; other flags resolve normally.
+`RESOLVE_REASON_MATERIALIZATION_NOT_SUPPORTED`; other flags resolve normally. Note that
+`@spotify-confidence/sdk` 0.3.26 predates that reason and reports it as `UNSPECIFIED` in
+`FlagBundle`: a flag that only fails for lack of materializations looks like any other miss until
+the SDK learns the value.
 
 ## Deferred apply
 
