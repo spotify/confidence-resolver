@@ -44,7 +44,7 @@ For providers this means:
 | [Python](./openfeature-provider/python/README.md) | Rewritten |
 | [Ruby](./openfeature-provider/ruby/README.md) | Reference, pending rewrite |
 | [Rust](./openfeature-provider/rust/README.md) | Reference, pending rewrite |
-| [Cloudflare resolver](./confidence-cloudflare-resolver/README.md) | Reference, pending rewrite |
+| [Cloudflare resolver](./confidence-cloudflare-resolver/README.md) | Rewritten, not yet released |
 
 Not on `next` yet: `track()` (event tracking), which will return through the flag modules.
 

@@ -36,6 +36,11 @@
         "pyproject.toml",
         "src/confidence/version.py"
       ]
+    },
+    "confidence-cloudflare-resolver": {
+      "release-type": "node",
+      "changelog-path": "CHANGELOG.md",
+      "component": "confidence-cloudflare-resolver"
     }
   }
 }

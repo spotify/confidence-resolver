@@ -3,12 +3,14 @@
 
 # Providers rewritten on state-to-wasm modules. The others are API reference and don't build.
 PROVIDERS := go java python
+# Every directory make walks: the providers and the Cloudflare resolver.
+COMPONENTS := $(PROVIDERS:%=openfeature-provider/%) confidence-cloudflare-resolver
 
 .PHONY: build test test-e2e lint clean all
 
 # Each provider's Makefile has these targets (see CLAUDE.md).
 build test test-e2e lint clean:
-	@for p in $(PROVIDERS); do $(MAKE) -C openfeature-provider/$$p $@ || exit 1; done
+	@for c in $(COMPONENTS); do $(MAKE) -C $$c $@ || exit 1; done
 
 # Everything that needs no credentials, like CI's default Docker target.
 all: lint test build

@@ -5,11 +5,13 @@ Resolver states, and the state-to-wasm modules compiled from them, shared by eve
 - `states/*.json`: purpose-built `ResolverState`s (proto3 JSON).
 - `modules/*.wasm`: modules compiled from the state of the same name. They are committed, so the tests
   need no compiler. `<state>.wasm` is the threaded variant (`OPENFEATURE_MT_1`); `<state>-st.wasm` is the
-  single-threaded variant (`OPENFEATURE_ST_1`), for hosts without shared memory (the Python provider).
+  single-threaded variant (`OPENFEATURE_ST_1`), for hosts without threads or shared memory (the
+  Cloudflare Worker, the Python provider).
 
 | State | Covers |
 |-------|--------|
 | `basic` | `flags/plain`: a struct schema (bool, string, int, double, nested struct), matching all units. `flags/sticky`: a paused-intake rule reading `materializedSegments/sticky`, plus a fallback rule. Client secret `test-secret`. |
+| `intake` | `flags/intake`: one rule that reads and writes `materializedSegments/intake` (open intake), splitting units between variants `a` and `b`. A unit without a record is assigned and the assignment written; a recorded variant wins. Client secret `test-secret`. |
 
 ## How the modules are built
 
@@ -34,4 +36,4 @@ Rebuild a module whenever its state changes, and commit both files together. Rec
 revision here. (A module's `confidence.metadata` section carries the compiler Git SHA only for builds
 from a clean checkout.)
 
-Current modules: `basic.wasm` state-to-wasm `107bbc98`; `basic-st.wasm` compiler release 1.0.82.
+Current modules: `basic.wasm` state-to-wasm `107bbc98`; `basic-st.wasm`, `intake.wasm` and `intake-st.wasm` compiler release 1.0.82.

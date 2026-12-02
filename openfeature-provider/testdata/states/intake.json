@@ -1,0 +1,97 @@
+{
+  "clients": [
+    {
+      "name": "clients/test"
+    }
+  ],
+  "clientCredentials": [
+    {
+      "name": "clients/test/clientCredentials/test",
+      "clientSecret": {
+        "secret": "test-secret"
+      }
+    }
+  ],
+  "segmentsNoBitsets": [
+    {
+      "name": "segments/all",
+      "allocation": {
+        "proportion": {
+          "value": "1.0"
+        }
+      }
+    }
+  ],
+  "flags": [
+    {
+      "name": "flags/intake",
+      "clients": [
+        "clients/test"
+      ],
+      "state": "ACTIVE",
+      "schema": {
+        "schema": {
+          "value": {
+            "stringSchema": {}
+          }
+        }
+      },
+      "variants": [
+        {
+          "name": "flags/intake/variants/a",
+          "value": {
+            "value": "a"
+          }
+        },
+        {
+          "name": "flags/intake/variants/b",
+          "value": {
+            "value": "b"
+          }
+        }
+      ],
+      "rules": [
+        {
+          "name": "flags/intake/rules/experiment",
+          "segment": "segments/all",
+          "targetingKeySelector": "targeting_key",
+          "enabled": true,
+          "materializationSpec": {
+            "writeMaterialization": "materializedSegments/intake",
+            "readMaterialization": "materializedSegments/intake",
+            "mode": {}
+          },
+          "assignmentSpec": {
+            "bucketCount": 2,
+            "assignments": [
+              {
+                "assignmentId": "a",
+                "bucketRanges": [
+                  {
+                    "lower": 0,
+                    "upper": 1
+                  }
+                ],
+                "variant": {
+                  "variant": "flags/intake/variants/a"
+                }
+              },
+              {
+                "assignmentId": "b",
+                "bucketRanges": [
+                  {
+                    "lower": 1,
+                    "upper": 2
+                  }
+                ],
+                "variant": {
+                  "variant": "flags/intake/variants/b"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
