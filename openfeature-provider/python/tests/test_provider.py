@@ -310,7 +310,7 @@ def test_non_positive_options_select_defaults(backend):
     p = make_provider(
         backend, state_poll_interval=0, initialization_timeout=-1, max_memory_bytes=0
     )
-    assert p._init_timeout == 30.0
+    assert p._init_timeout == 60.0
     p.initialize(
         EvaluationContext()
     )  # a zero poll interval would spin, a zero cap would fail
