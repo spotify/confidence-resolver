@@ -5,7 +5,8 @@
 // unpacks every bitset) before answering, so an answer carrying the new etag proves the module
 // runs on workerd and fits in the isolate's memory.
 
-import type { Cloudflare } from './cloudflare';
+import { createHmac } from 'node:crypto';
+import type { Cloudflare, WorkerSettings } from './cloudflare';
 import type { Config } from './config';
 import type { Module } from './module-source';
 import { checkModule } from './signatures';
@@ -52,13 +53,53 @@ export async function deploy(deps: Deps): Promise<Outcome> {
 
   const module = await deps.fetchModule();
   log(`Module ${module.etag}: ${module.wasm.length} bytes`);
-  if (current?.etag === module.etag && current.version === config.deployerVersion && !config.forceDeploy) {
+  const canSkip = current?.etag === module.etag && current.version === config.deployerVersion && !config.forceDeploy;
+  if (config.noDeploy && canSkip) {
     log(`${config.workerName} already serves this module with deployer ${config.deployerVersion}; nothing to do`);
+    return 'unchanged';
+  }
+
+  const append = config.wranglerConfigAppendFile ? await deps.readFile(config.wranglerConfigAppendFile) : undefined;
+  const args: string[] = [];
+  if (config.wranglerDeployTag) args.push('--tag', config.wranglerDeployTag);
+  if (config.wranglerDeployMessage) args.push('--message', config.wranglerDeployMessage);
+  args.push(...config.wranglerDeployArgs);
+  if (!config.noDeploy && config.wranglerDeployArgsFile) {
+    args.push(...lines(await deps.readFile(config.wranglerDeployArgsFile)));
+  }
+  // Key the fingerprint so the stored hash cannot be used to guess the resolve-token key.
+  const deployConfigHash = createHmac('sha256', config.clientSecret)
+    .update(
+      JSON.stringify({
+        allowedOrigin: config.allowedOrigin,
+        forceApply: config.forceApply,
+        stickyAssignments: config.stickyAssignments,
+        materializationTtlSeconds: config.materializationTtlSeconds,
+        resolveTokenEncryptionKey: config.resolveTokenEncryptionKey,
+        workersDev: config.workersDev,
+        append,
+        args,
+      }),
+    )
+    .digest('hex');
+
+  let settings: WorkerSettings;
+  try {
+    settings = await cf.workerSettings(account, config.workerName);
+  } catch (error) {
+    if (!canSkip) throw error;
+    deps.warn('Could not read the Worker settings; skipping the config check until the next run');
+    return 'unchanged';
+  }
+  if (canSkip && settings.deployConfigHash === deployConfigHash) {
+    log(
+      `${config.workerName} already serves this module with deployer ${config.deployerVersion} and matching config; nothing to do`,
+    );
     return 'unchanged';
   }
   checkModule(module.wasm);
 
-  const keyBinding = await cf.binding(account, config.workerName, 'RESOLVE_TOKEN_ENCRYPTION_KEY');
+  const { keyBinding } = settings;
   const secrets: Record<string, string> = { CONFIDENCE_LOG_TOKEN: module.logToken };
   if (config.resolveTokenEncryptionKey) {
     secrets.RESOLVE_TOKEN_ENCRYPTION_KEY = config.resolveTokenEncryptionKey;
@@ -73,19 +114,16 @@ export async function deploy(deps: Deps): Promise<Outcome> {
   }
 
   const kvNamespaceId = config.stickyAssignments ? await kvNamespace(deps, account) : undefined;
-  await writeBuild(deps, module, account, kvNamespaceId);
+  await writeBuild(deps, module, account, kvNamespaceId, append, config.noDeploy ? undefined : deployConfigHash);
   await noticeRetiredResources(deps, account);
   if (config.noDeploy) {
     log(`NO_DEPLOY is set: wrote ${deps.paths.config} and ${deps.paths.module}, not deploying`);
     return 'built';
   }
 
-  const args = ['deploy', '-c', deps.paths.config];
-  if (config.wranglerDeployTag) args.push('--tag', config.wranglerDeployTag);
-  if (config.wranglerDeployMessage) args.push('--message', config.wranglerDeployMessage);
-  args.push(...config.wranglerDeployArgs);
-  if (config.wranglerDeployArgsFile) args.push(...lines(await deps.readFile(config.wranglerDeployArgsFile)));
-  await withSecretsFile(secrets, path => deps.wrangler([...args, '--secrets-file', path]));
+  await withSecretsFile(secrets, path =>
+    deps.wrangler(['deploy', '-c', deps.paths.config, ...args, '--secrets-file', path]),
+  );
 
   if (!url) {
     deps.warn('Deployed without verification: no workers.dev URL to check');
@@ -121,16 +159,19 @@ async function buildOffline(deps: Deps): Promise<Outcome> {
   const module = await deps.fetchModule();
   log(`Module ${module.etag}: ${module.wasm.length} bytes`);
   checkModule(module.wasm);
-  await writeBuild(deps, module, config.cloudflareAccountId, config.stickyAssignments ? 'local' : undefined);
+  const append = config.wranglerConfigAppendFile ? await deps.readFile(config.wranglerConfigAppendFile) : undefined;
+  await writeBuild(deps, module, config.cloudflareAccountId, config.stickyAssignments ? 'local' : undefined, append);
   log(`NO_DEPLOY without CLOUDFLARE_API_TOKEN: wrote ${deps.paths.config} and ${deps.paths.module} offline`);
   return 'built';
 }
 
 async function writeBuild(
-  { config, paths, writeFile, readFile }: Deps,
+  { config, paths, writeFile }: Deps,
   module: Module,
   accountId: string | undefined,
   kvNamespaceId: string | undefined,
+  append: string | undefined,
+  deployConfigHash?: string,
 ): Promise<void> {
   await writeFile(paths.module, module.wasm);
   await writeFile(
@@ -144,11 +185,12 @@ async function writeBuild(
       vars: {
         RESOLVER_STATE_ETAG: module.etag,
         DEPLOYER_VERSION: config.deployerVersion,
+        DEPLOY_CONFIG_HASH: deployConfigHash,
         ALLOWED_ORIGIN: config.allowedOrigin,
         FORCE_APPLY: config.forceApply,
         MATERIALIZATION_TTL_SECONDS: config.materializationTtlSeconds,
       },
-      append: config.wranglerConfigAppendFile ? await readFile(config.wranglerConfigAppendFile) : undefined,
+      append,
     }),
   );
 }
