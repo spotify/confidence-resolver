@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.30.0-rc3](https://github.com/spotify/confidence-resolver/compare/openfeature-provider/go/v0.30.0-rc2...openfeature-provider/go/v0.30.0-rc3) (2026-12-03)
+
+
+### Bug Fixes
+
+* raise default initialization timeout to 60s ([#734](https://github.com/spotify/confidence-resolver/issues/734)) ([153ed85](https://github.com/spotify/confidence-resolver/commit/153ed8530212913808e0e1cd76ee36ab0236861d))
+
 ## [0.30.0-rc2](https://github.com/spotify/confidence-resolver/compare/openfeature-provider/go/v0.30.0-rc1...openfeature-provider/go/v0.30.0-rc2) (2026-11-27)
 
 
