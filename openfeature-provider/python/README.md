@@ -85,7 +85,7 @@ Pass a `ProviderConfig` as `config=`. Durations are in seconds.
 | `use_remote_materialization_store` | `False` | Use Confidence's hosted store instead. Mutually exclusive with `materialization_store` |
 | `max_memory_bytes` | 64 MiB | Cap on the flag module's memory |
 | `state_poll_interval` | 10.0 | How often to check for a new flag module |
-| `initialization_timeout` | 30.0 | How long `initialize()` waits for the first module |
+| `initialization_timeout` | 60.0 | How long `initialize()` waits for the first module |
 | `exposure_mode` | `ExposureMode.DEDUPLICATED` | `DEDUPLICATED`, `ALL` or `NONE` |
 | `http_client` | provider-owned | An `httpx.Client` used for every request to Confidence |
 | `logger` | `logging.getLogger("confidence")` | Logger for provider messages |
@@ -96,7 +96,7 @@ from confidence import ConfidenceProvider, ExposureMode, ProviderConfig
 provider = ConfidenceProvider(
     "your-client-secret",
     "your-encryption-key",
-    ProviderConfig(initialization_timeout=45.0, exposure_mode=ExposureMode.ALL),
+    ProviderConfig(initialization_timeout=90.0, exposure_mode=ExposureMode.ALL),
 )
 ```
 

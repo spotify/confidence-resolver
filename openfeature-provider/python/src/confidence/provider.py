@@ -100,7 +100,7 @@ class ConfidenceProvider(AbstractProvider):
                 "not both"
             )
         self._secret = client_secret
-        self._init_timeout = _positive(cfg.initialization_timeout, 30.0)
+        self._init_timeout = _positive(cfg.initialization_timeout, 60.0)
         self._logger = cfg.logger or logging.getLogger("confidence")
         self._owns_http_client = cfg.http_client is None
         self._http = cfg.http_client or httpx.Client()
