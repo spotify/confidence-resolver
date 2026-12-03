@@ -40,22 +40,22 @@ deployer's last release.
 Each run:
 
 1. **Fetches the credential's flag module** from the Confidence module CDN and decrypts it. A
-   credential's first run registers it for the module and waits for it to be published, up to
+   credential's very first run registers it for the module and waits for it to be published, up to
    5 minutes.
 2. **Skips the deploy** when the Worker already serves this module with this deployer version
    (`Done: unchanged`).
-3. **Checks the module** against the imports and exports the Worker expects.
-4. **Deploys** the Worker as `confidence-cloudflare-resolver` (or `<prefix>-confidence-cloudflare-resolver`).
-   The module's log token and the resolve-token key are uploaded as Worker secrets, never as
-   plaintext variables.
-5. **Verifies** the deploy: polls `GET /v1/state:etag` on the Worker's workers.dev URL until the
+3. **Deploys** the Worker as `confidence-cloudflare-resolver` (or `<prefix>-confidence-cloudflare-resolver`).
+   The module's log token and the resolve-token encryption key are uploaded as Worker secrets,
+   never as plaintext variables.
+4. **Verifies** the deploy: polls `GET /v1/state:etag` on the Worker's workers.dev URL until the
    new version answers for the new module. That call loads the module and unpacks it completely,
    so an answer proves the module runs and fits in the isolate's memory.
-6. **Rolls back** to the previous version if verification fails within 2 minutes, and exits
+5. **Rolls back** to the previous version if verification fails within 2 minutes, and exits
    nonzero.
 
-The deployer doesn't poll. Run it on a schedule (a cron job or a scheduled CI job) to pick up flag
-changes; runs with nothing new exit after a few requests.
+> [!IMPORTANT]
+> The deployer doesn't poll. Run it on a schedule (a cron job or a scheduled CI job) to pick up
+> flag changes; runs with nothing new exit after a few requests.
 
 Exit status: 0 for `deployed`, `unchanged` or `built`; 1 on any error.
 
@@ -63,7 +63,7 @@ Exit status: 0 for `deployed`, `unchanged` or `built`; 1 on any error.
 
 | Variable | Description |
 |----------|-------------|
-| `CLOUDFLARE_ACCOUNT_ID` | Required when the token has access to more than one account |
+| `CLOUDFLARE_ACCOUNT_ID` | Required when the Cloudflare API token has access to more than one account |
 | `WORKER_NAME_PREFIX` | Deploys as `<prefix>-confidence-cloudflare-resolver`, with KV namespace `<prefix>-resolver-materializations` |
 | `CONFIDENCE_RESOLVER_ALLOWED_ORIGIN` | CORS allowed origin; default `*` |
 | `ENABLE_STICKY_ASSIGNMENTS` | Any value: create (or reuse) a KV namespace for [sticky assignments](#sticky-assignments) and bind it |
@@ -120,11 +120,16 @@ lets your Worker call the resolver inside Cloudflare's network, without a trip o
 }
 ```
 
+With `WORKER_NAME_PREFIX` the service name is `<prefix>-confidence-cloudflare-resolver` instead.
+
 With [`@spotify-confidence/sdk`](https://www.npmjs.com/package/@spotify-confidence/sdk), use
 `ConfidenceClient`. Unlike the older `Confidence` class it is stateless: nothing to reuse or close,
 one per request is fine, `resolve` never rejects (a failure yields an errored bundle that
 [evaluates to defaults](https://github.com/spotify/confidence-sdk-js/blob/main/packages/sdk/README.md)),
-and deadlines and deferred apply are plain options:
+and deadlines and deferred apply are plain options.
+
+In your own Worker's `fetch` handler (a Pages Function looks the same), create the client per
+request and resolve through the binding:
 
 ```typescript
 import { ConfidenceClient } from '@spotify-confidence/sdk';
@@ -175,12 +180,12 @@ and fires applies in the background right after each resolve, which a Worker sil
 `waitUntil: p => ctx.waitUntil(p)` is threaded into `Confidence.create` and the built instance is
 passed to the `createConfidenceServerProvider(confidence)` overload; and each flag evaluation
 costs one resolve plus one apply, while every resolve requests the whole bundle (`flags: []`), so
-N evaluated flags mean 2N binding calls. When several flags share one evaluation context, a thin
-custom Provider over the stateless `ConfidenceClient` fits better: one bundle resolve per context
-(cache the in-flight promise, not the result, so concurrent evaluations share one resolve) and one
-explicit batched apply wired to `waitUntil`. The reference Pages example app compares both shapes:
-`functions/api/of-flags.ts` (official provider) and `functions/api/of-client-flags.ts` (custom
-bridge).
+N evaluated flags mean 2N binding calls. OpenFeature providers built on the stateless
+`ConfidenceClient` will fit Workers better: one bundle resolve per evaluation context (cache the
+in-flight promise, not the result, so concurrent evaluations share one resolve) plus one batched
+apply wired to `waitUntil`. Until those ship, a thin custom Provider in that shape avoids both
+issues. The reference Pages example app compares both shapes: `functions/api/of-flags.ts`
+(official provider) and `functions/api/of-client-flags.ts` (custom bridge).
 
 Note that each call through a binding counts as a Worker request on your Cloudflare plan.
 
@@ -193,7 +198,7 @@ outside Cloudflare.
 |--------|------|-|
 | POST | `/v1/flags:resolve` | `ResolveFlagsRequest` → `ResolveFlagsResponse`, proto3 JSON |
 | POST | `/v1/flags:apply` | `ApplyFlagsRequest` with a resolve token from this Worker |
-| POST | `/v1/telemetry:upload` | Accepted and ignored, for SDKs that send telemetry |
+| POST | `/v1/telemetry:upload` | Accepted and ignored |
 | GET | `/v1/state:etag` | `{ etag, version, memoryBytes }` of the deployed module |
 | OPTIONS | `*` | CORS preflight |
 
@@ -258,10 +263,12 @@ curl -X POST 'https://confidence-cloudflare-resolver.example.workers.dev/v1/flag
 
 ## Developing against the resolver locally
 
-Callers don't need a deployed Worker to develop against: run the resolver under `wrangler dev`
-next to your app's own `wrangler dev` or `wrangler pages dev`. A service binding in local dev
-connects across dev sessions by name, so the binding you declare for production points at the
-locally running resolver with no config changes (this also works from `vite dev`).
+Use this when you're building or debugging a caller and want the real resolver next to it: to try
+binding wiring, credentials or deferred apply without deploying, or to reproduce a resolve
+question against your own credential. Run the resolver under `wrangler dev` next to your app's own
+`wrangler dev` or `wrangler pages dev`; a service binding in local dev connects across dev
+sessions by name, so the binding you declare for production points at the locally running resolver
+with no config changes.
 
 1. **Build the Worker without deploying.** Run the deployer image in `NO_DEPLOY` mode: it fetches
    your credential's module from the CDN and writes the Worker's generated config and module to
