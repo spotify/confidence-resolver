@@ -104,7 +104,7 @@ how to handle them at service startup.
 ## Initialization at startup
 
 `setProviderAndWait` blocks until the credential's first flag module is installed — up to
-`initializationTimeout`, 30 seconds by default — and **rethrows** when initialization fails. In
+`initializationTimeout`, 60 seconds by default — and **rethrows** when initialization fails. In
 0.23 a failed state load only logged a warning and the provider served defaults; from 0.24 the
 failure surfaces at registration, so an unguarded call can stop a service from booting during
 an outage of the module CDN (`confidence-resolver-module-cdn.spotifycdn.com`).
@@ -202,7 +202,7 @@ OpenFeatureLocalResolveProvider provider =
 | `instances(int)` | one per processor | The maximum number of concurrent evaluations. |
 | `maxMemoryBytes(long)` | 64 MiB | Caps the flag module's memory. |
 | `statePollInterval(Duration)` | 10 seconds | How often to check for a new flag module. |
-| `initializationTimeout(Duration)` | 30 seconds | How long `initialize()` waits for the first module. |
+| `initializationTimeout(Duration)` | 60 seconds | How long `initialize()` waits for the first module. |
 | `interpreter(boolean)` | `false` | Run the flag module on the interpreter instead of the compiled runtime. See [WASM interpreter mode](#wasm-interpreter-mode). |
 | `httpClientFactory(HttpClientFactory)` | shared `HttpClient` | Hook supplying the `java.net.http.HttpClient` used for every request to Confidence (module CDN, profile registration, flag logs, hosted materialization store). Disable redirects on this client to allow profile registration. Use it for proxies, custom TLS or instrumentation. |
 | `logger(Logger)` | SLF4J default | Custom logger. See [Logging](#logging). |

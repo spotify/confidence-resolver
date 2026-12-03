@@ -9,7 +9,7 @@ import org.slf4j.LoggerFactory;
  * Configuration for {@link OpenFeatureLocalResolveProvider}.
  *
  * <p>Defaults mirror the state-to-wasm engine: one resolver instance per available processor, a 64
- * MiB memory cap per module generation, a 10-second module poll, a 30-second initialization
+ * MiB memory cap per module generation, a 10-second module poll, a 60-second initialization
  * timeout, and deduplicated exposure logging.
  *
  * <p>Example:
@@ -27,7 +27,7 @@ import org.slf4j.LoggerFactory;
 public final class LocalProviderConfig {
 
   /** The default initialization budget, as in the engine's start. */
-  public static final Duration DEFAULT_INITIALIZATION_TIMEOUT = Duration.ofSeconds(30);
+  public static final Duration DEFAULT_INITIALIZATION_TIMEOUT = Duration.ofSeconds(60);
 
   private final MaterializationStore materializationStore;
   private final boolean useRemoteMaterializationStore;
@@ -189,7 +189,7 @@ public final class LocalProviderConfig {
       return this;
     }
 
-    /** How long {@code initialize()} may wait for the first module; defaults to 30 seconds. */
+    /** How long {@code initialize()} may wait for the first module; defaults to 60 seconds. */
     public Builder initializationTimeout(Duration initializationTimeout) {
       this.initializationTimeout = initializationTimeout;
       return this;

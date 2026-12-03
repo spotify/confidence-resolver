@@ -56,7 +56,7 @@ type ProviderConfig struct {
 	MaxMemoryBytes uint64
 	// StatePollInterval is how often to check for flag state updates. Default 10s.
 	StatePollInterval time.Duration
-	// InitializationTimeout bounds Init's wait for the first state. Default 30s.
+	// InitializationTimeout bounds Init's wait for the first state. Default 60s.
 	InitializationTimeout time.Duration
 	ExposureMode          ExposureMode
 	// UseWasmInterpreter runs the resolver in wazero's interpreter instead of its compiler: much
@@ -110,7 +110,7 @@ func NewProvider(ctx context.Context, config ProviderConfig) (*LocalResolverProv
 		config.Instances = runtime.GOMAXPROCS(0)
 	}
 	if config.InitializationTimeout <= 0 {
-		config.InitializationTimeout = 30 * time.Second
+		config.InitializationTimeout = 60 * time.Second
 	}
 	store := config.MaterializationStore
 	switch {

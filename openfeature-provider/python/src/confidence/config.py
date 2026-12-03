@@ -30,7 +30,7 @@ class ProviderConfig:
     # Caps the module's linear memory.
     max_memory_bytes: int = 64 * 1024 * 1024
     state_poll_interval: float = 10.0
-    initialization_timeout: float = 30.0
+    initialization_timeout: float = 60.0
     exposure_mode: ExposureMode = ExposureMode.DEDUPLICATED
     # Shared by every request to Confidence. Defaults to an httpx.Client the provider owns.
     http_client: Optional[httpx.Client] = None

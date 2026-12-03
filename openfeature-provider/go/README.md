@@ -142,7 +142,7 @@ failing fast or serving defaults is yours at the call site:
 provider, err := confidence.NewProvider(ctx, confidence.ProviderConfig{
     ClientSecret:          "[REDACTED assignment-style secret]",
     EncryptionKey:         "your-encryption-key",
-    InitializationTimeout: 45 * time.Second, // default: 30 seconds
+    InitializationTimeout: 90 * time.Second, // default: 60 seconds
 })
 if err != nil {
     log.Fatalf("Provider creation failed: %v", err)
@@ -204,7 +204,7 @@ if err != nil && strings.Contains(err.Error(), "FLAG_NOT_FOUND") {
 - `Instances` (int): The maximum number of concurrent evaluations (default: `GOMAXPROCS`).
 - `MaxMemoryBytes` (uint64): Caps the resolver's memory (default: 64 MiB).
 - `StatePollInterval` (time.Duration): How often to check for flag updates (default: 10 seconds).
-- `InitializationTimeout` (time.Duration): How long initialization waits for the first flag module (default: 30 seconds).
+- `InitializationTimeout` (time.Duration): How long initialization waits for the first flag module (default: 60 seconds).
 - `UseWasmInterpreter` (bool): Run the flag module in wazero's interpreter instead of its compiler (default: `false`). See [WASM interpreter mode](#wasm-interpreter-mode).
 - `HTTPClient` (\*http.Client): Used for all requests to Confidence (default: `http.DefaultClient`). Use it for proxies, custom TLS or instrumentation.
 - `Logger` (\*slog.Logger): Custom logger. See [Logging](#logging).

@@ -22,7 +22,7 @@ In `0.24.0-rc`, `initialize()` throws a `GeneralError` when initialization fails
 example in its flag-client factory — fails to boot during a flag CDN outage unless it handles
 the error:
 
-- **Timeout** — no flag module within `initializationTimeout`, 30 seconds by default. The CDN
+- **Timeout** — no flag module within `initializationTimeout`, 60 seconds by default. The CDN
   is unreachable, or the credential's module is still building. The provider keeps retrying in
   the background and becomes ready when the module lands.
 - **Credential rejected** — the CDN rejected the client secret, or the module failed to decrypt
