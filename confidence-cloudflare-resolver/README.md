@@ -42,8 +42,8 @@ Each run:
 1. **Fetches the credential's flag module** from the Confidence module CDN and decrypts it. A
    credential's very first run registers it for the module and waits for it to be published, up to
    5 minutes.
-2. **Skips the deploy** when the Worker already serves this module with this deployer version
-   (`Done: unchanged`).
+2. **Skips the deploy** when the Worker already serves this module with the same deployer version
+   and deployment config (`Done: unchanged`).
 3. **Deploys** the Worker as `confidence-cloudflare-resolver` (or `<prefix>-confidence-cloudflare-resolver`).
    The module's log token and the resolve-token encryption key are uploaded as Worker secrets,
    never as plaintext variables.
@@ -78,6 +78,20 @@ Exit status: 0 for `deployed`, `unchanged` or `built`; 1 on any error.
 | `WRANGLER_DEPLOY_ARGS` | More `wrangler deploy` arguments, one per line |
 | `WRANGLER_DEPLOY_ARGS_FILE` | A file of `wrangler deploy` arguments, one per line |
 | `CONFIDENCE_MODULE_CDN_URL` | Overrides the module CDN |
+
+### What triggers a redeploy
+
+In addition to a new module or deployer version, the deployer detects changes to the client secret,
+allowed origin, force-apply setting, sticky assignments (including the resolved KV namespace ID),
+materialization TTL, explicitly supplied resolve-token key, `WORKERS_DEV`, appended Wrangler config,
+and Wrangler deploy arguments, including arguments read from a file.
+
+Tags and messages (`WRANGLER_DEPLOY_TAG` and `WRANGLER_DEPLOY_MESSAGE`) count as arguments. Use stable
+values if you want unchanged runs to skip: a timestamp or CI run ID changes the config every run.
+
+The deployer expects to manage the Worker. Changes made directly in the Cloudflare dashboard aren't
+compared with the deployer config and may be overwritten on the next deploy. Set `FORCE_DEPLOY=1` to
+reapply the deployer config without waiting for another change.
 
 ### Extending the wrangler configuration
 

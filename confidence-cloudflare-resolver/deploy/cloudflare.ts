@@ -6,8 +6,10 @@ export class CloudflareError extends Error {
   override name = 'CloudflareError';
 }
 
-/** How a Worker binds a name: as a secret, a plaintext var, or not at all. */
-export type Binding = 'secret' | 'plain' | 'absent' | 'no-worker';
+export interface WorkerSettings {
+  keyBinding: 'secret' | 'plain' | 'absent' | 'no-worker';
+  deployConfigHash?: string;
+}
 
 export interface Cloudflare {
   accounts(): Promise<{ id: string; name: string }[]>;
@@ -15,7 +17,7 @@ export interface Cloudflare {
   subdomain(account: string): Promise<string | undefined>;
   /** True if the token may use this endpoint (HTTP 200). */
   canRead(account: string, path: string): Promise<boolean>;
-  binding(account: string, worker: string, name: string): Promise<Binding>;
+  workerSettings(account: string, worker: string): Promise<WorkerSettings>;
   findKvNamespace(account: string, title: string): Promise<string | undefined>;
   createKvNamespace(account: string, title: string): Promise<string>;
   /** Queue names, or undefined if the token can't list queues. */
@@ -59,19 +61,23 @@ export function cloudflareApi(token: string, doFetch: typeof fetch = fetch): Clo
     async canRead(account, path) {
       return (await call(`/accounts/${account}${path}`)).status === 200;
     },
-    async binding(account, worker, name) {
+    async workerSettings(account, worker) {
       const { status, body } = await call(`/accounts/${account}/workers/scripts/${worker}/settings`);
       if (status === 404) {
         // 10007: the script doesn't exist (as wrangler's isWorkerNotFoundError).
-        if ((body?.errors ?? []).some((e: any) => e.code === 10007)) return 'no-worker';
+        if ((body?.errors ?? []).some((e: any) => e.code === 10007)) return { keyBinding: 'no-worker' };
         throw new CloudflareError(`GET ${worker}/settings: HTTP 404 without "worker not found"`);
       }
       if (status !== 200 || !Array.isArray(body?.result?.bindings)) {
         throw new CloudflareError(`GET ${worker}/settings: HTTP ${status}`);
       }
-      const found = (body.result.bindings as any[]).find(b => b.name === name);
-      if (!found) return 'absent';
-      return found.type === 'secret_text' ? 'secret' : 'plain';
+      const bindings = body.result.bindings as { name: string; type: string; text?: string }[];
+      const key = bindings.find(b => b.name === 'RESOLVE_TOKEN_ENCRYPTION_KEY');
+      const hash = bindings.find(b => b.name === 'DEPLOY_CONFIG_HASH' && b.type === 'plain_text');
+      return {
+        keyBinding: !key ? 'absent' : key.type === 'secret_text' ? 'secret' : 'plain',
+        deployConfigHash: hash?.text,
+      };
     },
     async findKvNamespace(account, title) {
       for (let page = 1; ; page++) {

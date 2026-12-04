@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { Binding, Cloudflare } from './cloudflare';
+import type { Cloudflare, WorkerSettings } from './cloudflare';
 import { readConfig } from './config';
 import { deploy, type Deps } from './deploy';
 
@@ -12,7 +12,8 @@ interface World {
   accounts?: { id: string; name: string }[];
   subdomain?: string;
   denied?: string[];
-  keyBinding?: Binding;
+  keyBinding?: WorkerSettings['keyBinding'];
+  deployConfigHash?: string;
   kv?: Map<string, string>;
   queues?: string[];
   /** What GET /v1/state:etag answers before and after the deploy. */
@@ -30,7 +31,10 @@ function setup(world: World = {}, env: Record<string, string> = {}) {
     accounts: async () => world.accounts ?? [{ id: 'acc', name: 'Acme' }],
     subdomain: async () => ('subdomain' in world ? world.subdomain : 'acme'),
     canRead: async (_, path) => !(world.denied ?? []).includes(path),
-    binding: async () => world.keyBinding ?? 'secret',
+    workerSettings: async () => ({
+      keyBinding: world.keyBinding ?? 'secret',
+      deployConfigHash: world.deployConfigHash,
+    }),
     findKvNamespace: async (_, title) => kv.get(title),
     createKvNamespace: async (_, title) => {
       events.push(`create kv ${title}`);
@@ -95,17 +99,68 @@ describe('deploy', () => {
     );
   });
 
-  it('skips an unchanged module and deployer', async () => {
-    const { deps, events } = setup({ before: { etag: '"new"', version: '2.0.0' } });
+  const unchangedModule = { before: { etag: '"new"', version: '2.0.0' } };
+  const configHash = (toml: string) => /DEPLOY_CONFIG_HASH = "([a-f0-9]{64})"/.exec(toml)?.[1];
+
+  it('skips when the module, deployer and stored config match', async () => {
+    const first = setup();
+    await deploy(first.deps);
+    const hash = configHash(first.toml());
+    expect(hash).toBeDefined();
+    const { deps, events } = setup({ ...unchangedModule, deployConfigHash: hash });
+    expect(await deploy(deps)).toBe('unchanged');
+    expect(events.filter(e => e.startsWith('wrangler'))).toEqual([]);
+  });
+
+  it('redeploys an existing Worker without a stored config hash', async () => {
+    const { deps, toml } = setup(unchangedModule);
+    expect(await deploy(deps)).toBe('deployed');
+    expect(configHash(toml())).toBeDefined();
+  });
+
+  it.each(['CONFIDENCE_RESOLVER_ALLOWED_ORIGIN', 'RESOLVE_TOKEN_ENCRYPTION_KEY', 'CONFIDENCE_CLIENT_SECRET'])(
+    'redeploys an unchanged module when %s changes',
+    async name => {
+      const first = setup({}, { [name]: 'previous-value' });
+      await deploy(first.deps);
+      const previousHash = configHash(first.toml());
+      const next = setup({ ...unchangedModule, deployConfigHash: previousHash }, { [name]: 'new-value' });
+      expect(await deploy(next.deps)).toBe('deployed');
+      expect(configHash(next.toml())).not.toBe(previousHash);
+      if (name !== 'CONFIDENCE_RESOLVER_ALLOWED_ORIGIN') expect(next.toml()).not.toContain('new-value');
+    },
+  );
+
+  it.each([
+    ['WRANGLER_CONFIG_APPEND_FILE', '[observability.logs]\nenabled = false', '[observability.logs]\nenabled = true'],
+    ['WRANGLER_DEPLOY_ARGS_FILE', '--minify', '--keep-vars'],
+  ])('redeploys when the contents of %s change', async (name, previous, latest) => {
+    const env = { [name]: 'same-path' };
+    const first = setup({}, env);
+    first.deps.readFile = async () => previous;
+    await deploy(first.deps);
+    const next = setup({ ...unchangedModule, deployConfigHash: configHash(first.toml()) }, env);
+    next.deps.readFile = async () => latest;
+    expect(await deploy(next.deps)).toBe('deployed');
+  });
+
+  it('does not force a redeploy when settings cannot be read for an unchanged module', async () => {
+    const { deps, events } = setup(unchangedModule);
+    deps.cloudflare.workerSettings = async () => {
+      throw new Error('HTTP 503');
+    };
     expect(await deploy(deps)).toBe('unchanged');
     expect(events.filter(e => e.startsWith('wrangler'))).toEqual([]);
   });
 
   it('redeploys an unchanged module for a new deployer, or when forced', async () => {
-    expect(await deploy(setup({ before: { etag: '"new"', version: '1.0.0' } }).deps)).toBe('deployed');
-    expect(await deploy(setup({ before: { etag: '"new"', version: '2.0.0' } }, { FORCE_DEPLOY: '1' }).deps)).toBe(
+    const first = setup();
+    await deploy(first.deps);
+    const deployConfigHash = configHash(first.toml());
+    expect(await deploy(setup({ before: { etag: '"new"', version: '1.0.0' }, deployConfigHash }).deps)).toBe(
       'deployed',
     );
+    expect(await deploy(setup({ ...unchangedModule, deployConfigHash }, { FORCE_DEPLOY: '1' }).deps)).toBe('deployed');
   });
 
   it('redeploys a Worker that fails to answer, even for the same module', async () => {
@@ -132,7 +187,7 @@ describe('deploy', () => {
 
   it('fails without generating a key when the Worker cannot be inspected', async () => {
     const { deps, events } = setup();
-    deps.cloudflare.binding = async () => {
+    deps.cloudflare.workerSettings = async () => {
       throw new Error('HTTP 503');
     };
     await expect(deploy(deps)).rejects.toThrow('HTTP 503');
@@ -191,9 +246,27 @@ describe('deploy', () => {
     await deploy(first.deps);
     expect(first.events).toContain('create kv eu-resolver-materializations');
     expect(first.toml()).toContain('id = "kv-new"');
-    const second = setup({ kv }, { ENABLE_STICKY_ASSIGNMENTS: '1', WORKER_NAME_PREFIX: 'eu' });
-    await deploy(second.deps);
+    const second = setup(
+      { ...unchangedModule, kv, deployConfigHash: configHash(first.toml()) },
+      { ENABLE_STICKY_ASSIGNMENTS: '1', WORKER_NAME_PREFIX: 'eu' },
+    );
+    expect(await deploy(second.deps)).toBe('unchanged');
     expect(second.events.filter(e => e.startsWith('create kv'))).toEqual([]);
+  });
+
+  it.each([
+    ['deleted', undefined],
+    ['replaced', 'kv-replacement'],
+  ])('redeploys when the sticky KV namespace is %s', async (_, replacement) => {
+    const title = 'resolver-materializations';
+    const env = { ENABLE_STICKY_ASSIGNMENTS: '1' };
+    const first = setup({ kv: new Map([[title, 'kv-old']]) }, env);
+    await deploy(first.deps);
+
+    const kv = replacement ? new Map([[title, replacement]]) : new Map<string, string>();
+    const next = setup({ ...unchangedModule, kv, deployConfigHash: configHash(first.toml()) }, env);
+    expect(await deploy(next.deps)).toBe('deployed');
+    expect(next.toml()).toContain(`id = "${replacement ?? 'kv-new'}"`);
   });
 
   it('points out retired resources without touching them', async () => {
@@ -221,7 +294,10 @@ describe('deploy', () => {
     await deploy(deps);
     expect(seen[0]!.slice(0, 6)).toEqual(['deploy', '-c', 'build/deploy.wrangler.toml', '--tag', 'v2', '--minify']);
     expect(seen[0]).toContain('contents of args.txt');
-    const noDeploy = setup({}, { NO_DEPLOY: '1' });
+    const noDeploy = setup({}, { NO_DEPLOY: '1', WRANGLER_DEPLOY_ARGS_FILE: 'args.txt' });
+    noDeploy.deps.readFile = async () => {
+      throw new Error('NO_DEPLOY should not read deploy arguments');
+    };
     expect(await deploy(noDeploy.deps)).toBe('built');
     expect(noDeploy.events.filter(e => e.startsWith('wrangler'))).toEqual([]);
   });
