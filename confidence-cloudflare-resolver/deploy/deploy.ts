@@ -68,20 +68,22 @@ export async function deploy(deps: Deps): Promise<Outcome> {
     args.push(...lines(await deps.readFile(config.wranglerDeployArgsFile)));
   }
   // Key the fingerprint so the stored hash cannot be used to guess the resolve-token key.
-  const deployConfigHash = createHmac('sha256', config.clientSecret)
-    .update(
-      JSON.stringify({
-        allowedOrigin: config.allowedOrigin,
-        forceApply: config.forceApply,
-        stickyAssignments: config.stickyAssignments,
-        materializationTtlSeconds: config.materializationTtlSeconds,
-        resolveTokenEncryptionKey: config.resolveTokenEncryptionKey,
-        workersDev: config.workersDev,
-        append,
-        args,
-      }),
-    )
-    .digest('hex');
+  const deployConfigHash = (kvNamespaceId: string | undefined) =>
+    createHmac('sha256', config.clientSecret)
+      .update(
+        JSON.stringify({
+          allowedOrigin: config.allowedOrigin,
+          forceApply: config.forceApply,
+          stickyAssignments: config.stickyAssignments,
+          kvNamespaceId,
+          materializationTtlSeconds: config.materializationTtlSeconds,
+          resolveTokenEncryptionKey: config.resolveTokenEncryptionKey,
+          workersDev: config.workersDev,
+          append,
+          args,
+        }),
+      )
+      .digest('hex');
 
   let settings: WorkerSettings;
   try {
@@ -91,7 +93,11 @@ export async function deploy(deps: Deps): Promise<Outcome> {
     deps.warn('Could not read the Worker settings; skipping the config check until the next run');
     return 'unchanged';
   }
-  if (canSkip && settings.deployConfigHash === deployConfigHash) {
+  const kvTitle = config.stickyAssignments
+    ? `${config.workerNamePrefix ? `${config.workerNamePrefix}-` : ''}resolver-materializations`
+    : undefined;
+  let kvNamespaceId = kvTitle ? await cf.findKvNamespace(account, kvTitle) : undefined;
+  if (canSkip && (!kvTitle || kvNamespaceId) && settings.deployConfigHash === deployConfigHash(kvNamespaceId)) {
     log(
       `${config.workerName} already serves this module with deployer ${config.deployerVersion} and matching config; nothing to do`,
     );
@@ -113,8 +119,18 @@ export async function deploy(deps: Deps): Promise<Outcome> {
     secrets.RESOLVE_TOKEN_ENCRYPTION_KEY = deps.randomTokenKey();
   }
 
-  const kvNamespaceId = config.stickyAssignments ? await kvNamespace(deps, account) : undefined;
-  await writeBuild(deps, module, account, kvNamespaceId, append, config.noDeploy ? undefined : deployConfigHash);
+  if (kvTitle && !kvNamespaceId) {
+    log(`Creating KV namespace ${kvTitle}`);
+    kvNamespaceId = await cf.createKvNamespace(account, kvTitle);
+  }
+  await writeBuild(
+    deps,
+    module,
+    account,
+    kvNamespaceId,
+    append,
+    config.noDeploy ? undefined : deployConfigHash(kvNamespaceId),
+  );
   await noticeRetiredResources(deps, account);
   if (config.noDeploy) {
     log(`NO_DEPLOY is set: wrote ${deps.paths.config} and ${deps.paths.module}, not deploying`);
@@ -256,16 +272,6 @@ async function verify(deps: Deps, url: string, etag: string): Promise<State> {
     if (Date.now() >= deadline) throw new DeployError(`${url}/v1/state:etag: ${last}`);
     await sleep(3_000);
   }
-}
-
-async function kvNamespace({ config, cloudflare, log }: Deps, account: string): Promise<string> {
-  const title = config.workerNamePrefix
-    ? `${config.workerNamePrefix}-resolver-materializations`
-    : 'resolver-materializations';
-  const existing = await cloudflare.findKvNamespace(account, title);
-  if (existing) return existing;
-  log(`Creating KV namespace ${title}`);
-  return cloudflare.createKvNamespace(account, title);
 }
 
 /** Points out what the previous deployer created and this one no longer uses. Never deletes. */

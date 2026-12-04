@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { cloudflareApi, type Cloudflare, type WorkerSettings } from './cloudflare';
+import type { Cloudflare, WorkerSettings } from './cloudflare';
 import { readConfig } from './config';
 import { deploy, type Deps } from './deploy';
 
@@ -107,10 +107,7 @@ describe('deploy', () => {
     await deploy(first.deps);
     const hash = configHash(first.toml());
     expect(hash).toBeDefined();
-    const { deps, events } = setup(unchangedModule);
-    deps.cloudflare.workerSettings = cloudflareApi('t', async () =>
-      Response.json({ result: { bindings: [{ name: 'DEPLOY_CONFIG_HASH', type: 'plain_text', text: hash }] } }),
-    ).workerSettings;
+    const { deps, events } = setup({ ...unchangedModule, deployConfigHash: hash });
     expect(await deploy(deps)).toBe('unchanged');
     expect(events.filter(e => e.startsWith('wrangler'))).toEqual([]);
   });
@@ -249,9 +246,27 @@ describe('deploy', () => {
     await deploy(first.deps);
     expect(first.events).toContain('create kv eu-resolver-materializations');
     expect(first.toml()).toContain('id = "kv-new"');
-    const second = setup({ kv }, { ENABLE_STICKY_ASSIGNMENTS: '1', WORKER_NAME_PREFIX: 'eu' });
-    await deploy(second.deps);
+    const second = setup(
+      { ...unchangedModule, kv, deployConfigHash: configHash(first.toml()) },
+      { ENABLE_STICKY_ASSIGNMENTS: '1', WORKER_NAME_PREFIX: 'eu' },
+    );
+    expect(await deploy(second.deps)).toBe('unchanged');
     expect(second.events.filter(e => e.startsWith('create kv'))).toEqual([]);
+  });
+
+  it.each([
+    ['deleted', undefined],
+    ['replaced', 'kv-replacement'],
+  ])('redeploys when the sticky KV namespace is %s', async (_, replacement) => {
+    const title = 'resolver-materializations';
+    const env = { ENABLE_STICKY_ASSIGNMENTS: '1' };
+    const first = setup({ kv: new Map([[title, 'kv-old']]) }, env);
+    await deploy(first.deps);
+
+    const kv = replacement ? new Map([[title, replacement]]) : new Map<string, string>();
+    const next = setup({ ...unchangedModule, kv, deployConfigHash: configHash(first.toml()) }, env);
+    expect(await deploy(next.deps)).toBe('deployed');
+    expect(next.toml()).toContain(`id = "${replacement ?? 'kv-new'}"`);
   });
 
   it('points out retired resources without touching them', async () => {
