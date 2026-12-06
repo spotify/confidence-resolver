@@ -53,6 +53,7 @@ pub struct Shipper {
 
 #[derive(Default)]
 struct Counters {
+    delivered: AtomicU64,
     dropped: AtomicU64,
     failed: AtomicU64,
 }
@@ -65,9 +66,14 @@ impl Shipper {
         let c = counters.clone();
         let worker = tokio::spawn(async move {
             while let Some(batch) = rx.recv().await {
-                if let Err(e) = send(&client, &url, &batch).await {
-                    c.failed.fetch_add(1, Ordering::Relaxed);
-                    (cfg.report)(e);
+                match send(&client, &url, &batch).await {
+                    Ok(()) => {
+                        c.delivered.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(e) => {
+                        c.failed.fetch_add(1, Ordering::Relaxed);
+                        (cfg.report)(e);
+                    }
                 }
             }
         });
@@ -89,6 +95,11 @@ impl Shipper {
             self.counters.dropped.fetch_add(1, Ordering::Relaxed);
         }
         sent
+    }
+
+    /// Batches ingestion accepted.
+    pub fn delivered(&self) -> u64 {
+        self.counters.delivered.load(Ordering::Relaxed)
     }
 
     /// Batches never sent because the queue was full or closed.

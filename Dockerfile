@@ -213,6 +213,57 @@ RUN --mount=type=secret,id=confidence_client_secret \
     make test-e2e; status=$?; rm -f build/module.wasm build/deploy.wrangler.toml; exit $status
 
 # ==============================================================================
+# Rust resolver (confidence-resolver-core and the confidence-resolver binary)
+# ==============================================================================
+FROM rust:1.89-bookworm AS confidence-rust-resolver.base
+
+RUN rustup component add rustfmt clippy
+
+# The repository layout: core's build reads openfeature-provider/proto, and the tests read
+# openfeature-provider/testdata, by relative path.
+WORKDIR /src/confidence-rust-resolver
+
+# Dependencies first, from the manifests and stub sources, so source changes don't refetch them.
+COPY confidence-rust-resolver/Cargo.toml confidence-rust-resolver/Cargo.lock ./
+COPY confidence-rust-resolver/core/Cargo.toml ./core/
+COPY confidence-rust-resolver/cli/Cargo.toml ./cli/
+RUN mkdir -p core/src cli/src \
+    && touch core/src/lib.rs cli/src/lib.rs \
+    && echo 'fn main() {}' > cli/src/main.rs \
+    && cargo fetch --locked
+
+COPY openfeature-provider/proto/ /src/openfeature-provider/proto/
+COPY openfeature-provider/testdata/ /src/openfeature-provider/testdata/
+COPY confidence-rust-resolver/ ./
+
+FROM confidence-rust-resolver.base AS confidence-rust-resolver.build
+# The release workflow sets the version `confidence-resolver --version` reports.
+ARG CONFIDENCE_RESOLVER_VERSION
+RUN make build
+
+FROM confidence-rust-resolver.base AS confidence-rust-resolver.test
+RUN make test
+
+FROM confidence-rust-resolver.base AS confidence-rust-resolver.lint
+RUN make lint
+
+FROM confidence-rust-resolver.base AS confidence-rust-resolver.test_e2e
+RUN --mount=type=secret,id=confidence_client_secret \
+    --mount=type=secret,id=confidence_client_encryption_key \
+    CONFIDENCE_CLIENT_SECRET=$(cat /run/secrets/confidence_client_secret) \
+    CONFIDENCE_CLIENT_ENCRYPTION_KEY=$(cat /run/secrets/confidence_client_encryption_key) \
+    make test-e2e
+
+# The released image: the binary on distroless (glibc, no shell), as a non-root user. TLS roots
+# are compiled in (rustls with webpki roots), so no CA bundle is needed. The default command
+# listens on all interfaces; mount a volume and pass --listen unix:/… for a Unix socket.
+FROM gcr.io/distroless/cc-debian12:nonroot AS confidence-rust-resolver.image
+COPY --from=confidence-rust-resolver.build /src/confidence-rust-resolver/target/release/confidence-resolver /confidence-resolver
+EXPOSE 8080
+ENTRYPOINT ["/confidence-resolver"]
+CMD ["serve", "--listen", "0.0.0.0:8080"]
+
+# ==============================================================================
 # E2E - end-to-end tests against the Confidence backend (needs secrets)
 # ==============================================================================
 FROM scratch AS e2e
@@ -220,6 +271,7 @@ COPY --from=openfeature-provider-go.test_e2e /src/openfeature-provider/go/go.mod
 COPY --from=openfeature-provider-java.test_e2e /src/openfeature-provider/java/pom.xml /markers/test-e2e-openfeature-java
 COPY --from=openfeature-provider-python.test_e2e /src/openfeature-provider/python/pyproject.toml /markers/test-e2e-openfeature-python
 COPY --from=confidence-cloudflare-resolver.test_e2e /src/confidence-cloudflare-resolver/package.json /markers/test-e2e-cloudflare-resolver
+COPY --from=confidence-rust-resolver.test_e2e /src/confidence-rust-resolver/Cargo.toml /markers/test-e2e-rust-resolver
 
 # ==============================================================================
 # All - Build and validate everything (default target)
@@ -236,3 +288,6 @@ COPY --from=openfeature-provider-python.lint /src/openfeature-provider/python/py
 COPY --from=confidence-cloudflare-resolver.test /src/confidence-cloudflare-resolver/package.json /markers/test-cloudflare-resolver
 COPY --from=confidence-cloudflare-resolver.lint /src/confidence-cloudflare-resolver/package.json /markers/lint-cloudflare-resolver
 COPY --from=confidence-cloudflare-resolver.deployer_check /src/confidence-cloudflare-resolver/package.json /markers/deployer-check-cloudflare-resolver
+COPY --from=confidence-rust-resolver.test /src/confidence-rust-resolver/Cargo.toml /markers/test-rust-resolver
+COPY --from=confidence-rust-resolver.lint /src/confidence-rust-resolver/Cargo.toml /markers/lint-rust-resolver
+COPY --from=confidence-rust-resolver.image /confidence-resolver /markers/image-rust-resolver

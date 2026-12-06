@@ -5,13 +5,15 @@ description = "Confidence flag resolver as a local service (sidecar) and CLI"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+# Not on crates.io: the binary ships as a Docker image (see README).
+publish = false
 
 [[bin]]
 name = "confidence-resolver"
 path = "src/main.rs"
 
 [dependencies]
-confidence-resolver-core = { path = "../core", version = "0.1.0" }
+confidence-resolver-core = { path = "../core" }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "signal", "macros", "process", "io-util"] }
 axum.workspace = true
 clap.workspace = true

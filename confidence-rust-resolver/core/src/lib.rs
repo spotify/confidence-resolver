@@ -34,8 +34,8 @@ pub mod pb {
 
 pub use abi::Optional;
 pub use engine::{
-    BoxFuture, Engine, EngineConfig, EngineError, Exposure, GenState, Lease, MaterializationStore,
-    StoreError,
+    BoxFuture, Engine, EngineConfig, EngineError, Exposure, GenState, Lease, LogDelivery,
+    MaterializationStore, StoreError,
 };
 pub use error::{Error, Result};
 pub use filter::{DedupeFilter, Filter};

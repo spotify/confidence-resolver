@@ -21,6 +21,7 @@ run by the provider in a wasm runtime. The resolver itself lives in state-to-was
 - **openfeature-provider/proto/** — verbatim copies of the state-to-wasm protos providers use; see
   its README for the source commit and how to update
 - **confidence-cloudflare-resolver/** — Cloudflare Worker resolver and its deployer image (TypeScript; runs the credential's single-threaded module)
+- **confidence-rust-resolver/** — Rust resolver on wasmtime: `core` (module host, CDN, ingestion, generation swaps) and the `confidence-resolver` binary (`serve`, a local resolver service; `resolve`). Ships as a Docker image
 
 ## Build & Run
 

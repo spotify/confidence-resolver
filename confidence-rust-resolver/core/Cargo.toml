@@ -5,6 +5,8 @@ description = "Runs compiled Confidence resolver modules (state-to-wasm) on wasm
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+# Not on crates.io: the binary ships as a Docker image (see README).
+publish = false
 
 # Generated proto comments contain code blocks that are not Rust.
 [lib]

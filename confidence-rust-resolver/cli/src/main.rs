@@ -14,7 +14,9 @@ use tokio::sync::watch;
 
 /// Resolves Confidence flags locally, from the credential's compiled flag module.
 #[derive(Parser)]
-#[command(version)]
+// Release builds get the release's version (the Docker build sets CONFIDENCE_RESOLVER_VERSION);
+// the crate version is not bumped, since the crates aren't published.
+#[command(version = option_env!("CONFIDENCE_RESOLVER_VERSION").unwrap_or(concat!(env!("CARGO_PKG_VERSION"), "-dev")))]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -96,6 +98,7 @@ async fn main() -> ExitCode {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .with_writer(std::io::stderr)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .init();
     let result = match Cli::parse().command {
         Command::Serve(args) => serve(args).await,
@@ -196,10 +199,15 @@ async fn serve(args: ServeArgs) -> Result<(), String> {
     if drained.is_err() {
         tracing::warn!("requests still in flight at shutdown");
     }
-    engine
-        .close(args.shutdown_timeout)
-        .await
-        .map_err(|e| e.to_string())
+    let closed = engine.close(args.shutdown_timeout).await;
+    let d = engine.log_delivery();
+    tracing::info!(
+        delivered = d.delivered,
+        failed = d.failed,
+        dropped = d.dropped,
+        "flag log batches"
+    );
+    closed.map_err(|e| e.to_string())
 }
 
 /// Binds a Unix socket, replacing a stale socket file (never another kind of file).

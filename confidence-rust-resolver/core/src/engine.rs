@@ -129,6 +129,17 @@ pub enum EngineError {
     CloseTimeout,
 }
 
+/// Flag-log batch counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LogDelivery {
+    /// Accepted by ingestion.
+    pub delivered: u64,
+    /// Rejected, or retries exhausted.
+    pub failed: u64,
+    /// Never sent: the queue was full or closed.
+    pub dropped: u64,
+}
+
 /// One installed module: its generation and the bookkeeping to retire it.
 pub struct GenState {
     pub(crate) id: u64,
@@ -579,9 +590,14 @@ impl Engine {
         }
     }
 
-    /// Flag-log batches dropped because the shipping queue was full.
-    pub fn dropped_log_batches(&self) -> u64 {
-        self.inner.shipper.dropped()
+    /// Flag-log delivery so far.
+    pub fn log_delivery(&self) -> LogDelivery {
+        let s = &self.inner.shipper;
+        LogDelivery {
+            delivered: s.delivered(),
+            failed: s.failed(),
+            dropped: s.dropped(),
+        }
     }
 
     /// Stops polling, retires the current module (flushing its logs) and waits for the log queue
