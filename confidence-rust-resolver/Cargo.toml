@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = ["core", "cli"]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/spotify/confidence-resolver"
+
+[workspace.dependencies]
+wasmtime = { version = "40", default-features = false, features = ["cranelift", "runtime", "threads", "std"] }
+prost = "0.13"
+prost-types = "0.13"
+prost-build = "0.13"
+protox = "0.7"
+thiserror = "2"
+getrandom = "0.3"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
+aes-gcm = "0.10"
+sha2 = "0.10"
+hex = "0.4"
+wiremock = "0.6"
+arc-swap = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "query"] }
+clap = { version = "4", features = ["derive", "env"] }
+prost-reflect = { version = "0.14", features = ["serde"] }
+serde_json = "1"
+base64 = "0.22"
+humantime = "2"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
+# Optimise dependencies in dev and test builds: debug-built Cranelift takes seconds to compile a
+# module, which dominates the test suite.
+[profile.dev.package."*"]
+opt-level = 2

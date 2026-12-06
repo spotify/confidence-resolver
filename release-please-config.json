@@ -41,6 +41,11 @@
       "release-type": "node",
       "changelog-path": "CHANGELOG.md",
       "component": "confidence-cloudflare-resolver"
+    },
+    "confidence-rust-resolver": {
+      "release-type": "simple",
+      "changelog-path": "CHANGELOG.md",
+      "component": "confidence-rust-resolver"
     }
   }
 }

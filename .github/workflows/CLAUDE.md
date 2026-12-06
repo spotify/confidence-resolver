@@ -38,6 +38,11 @@ run in the **`deployment` GitHub environment**. npm releases must publish rcs un
   pushes each by digest; `publish-cloudflare-deployer-manifest` joins them under one tag,
   `ghcr.io/spotify/confidence-cloudflare-deployer:<release tag>`. Release candidates never get
   `latest`: that tag is main's, and existing deployments pull it.
+- **Rust resolver**: when Release Please cuts a `confidence-rust-resolver` release,
+  `publish-rust-resolver-image` builds the `confidence-rust-resolver.image` stage (the
+  `confidence-resolver` binary on distroless) the same way, with `CONFIDENCE_RESOLVER_VERSION` set
+  to the version, and `publish-rust-resolver-manifest` tags it
+  `ghcr.io/spotify/confidence-resolver:<release tag>`. The crates aren't published to crates.io.
 
 ### Post-release
 
