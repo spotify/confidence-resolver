@@ -32,6 +32,9 @@ pub struct Config {
     pub write_logs: Arc<dyn Fn(Vec<u8>) + Send + Sync>,
     /// Receives errors raised inside host callbacks.
     pub report_failure: Arc<dyn Fn(String) + Send + Sync>,
+    /// Called once, when the first module call fails and poisons the generation. It runs inside a
+    /// module call: it must not block.
+    pub on_poison: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Default for Config {
@@ -42,6 +45,7 @@ impl Default for Config {
             schema_filter: Filter::NeverSeen,
             write_logs: Arc::new(|_| {}),
             report_failure: Arc::new(|_| {}),
+            on_poison: Arc::new(|| {}),
         }
     }
 }
@@ -62,6 +66,7 @@ pub(crate) struct Inner {
     pub schema_filter: LinkedFilter,
     pub write_logs: Arc<dyn Fn(Vec<u8>) + Send + Sync>,
     pub report_failure: Arc<dyn Fn(String) + Send + Sync>,
+    pub on_poison: Arc<dyn Fn() + Send + Sync>,
     poisoned: AtomicBool,
 }
 
@@ -93,6 +98,7 @@ impl Generation {
                 memory,
                 write_logs: cfg.write_logs,
                 report_failure: cfg.report_failure,
+                on_poison: cfg.on_poison,
                 poisoned: AtomicBool::new(false),
             }),
         })
@@ -131,6 +137,10 @@ impl Inner {
 
     /// Marks the generation poisoned; returns whether this call did.
     pub fn poison(&self) -> bool {
-        !self.poisoned.swap(true, Ordering::AcqRel)
+        let first = !self.poisoned.swap(true, Ordering::AcqRel);
+        if first {
+            (self.on_poison)();
+        }
+        first
     }
 }

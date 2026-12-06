@@ -11,6 +11,7 @@
 
 mod abi;
 pub mod cdn;
+mod engine;
 mod envelope;
 mod error;
 mod filter;
@@ -18,6 +19,7 @@ mod generation;
 pub mod ingest;
 mod instance;
 mod memory;
+mod slot;
 
 /// Generated protobuf types for the module API.
 pub mod pb {
@@ -26,7 +28,12 @@ pub mod pb {
 }
 
 pub use abi::Optional;
+pub use engine::{
+    BoxFuture, Engine, EngineConfig, EngineError, Exposure, GenState, Lease, MaterializationStore,
+    StoreError,
+};
 pub use error::{Error, Result};
 pub use filter::{DedupeFilter, Filter};
 pub use generation::{new_engine, Config, Generation, DEFAULT_MAX_MEMORY_BYTES};
 pub use instance::{Instance, Resolved, Step, Suspension};
+pub use slot::{InstanceSlot, Instances, SlotPool};

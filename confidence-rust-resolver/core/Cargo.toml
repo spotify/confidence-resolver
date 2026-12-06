@@ -21,6 +21,8 @@ reqwest.workspace = true
 aes-gcm.workspace = true
 sha2.workspace = true
 hex.workspace = true
+arc-swap.workspace = true
+tracing.workspace = true
 
 [build-dependencies]
 prost-build.workspace = true

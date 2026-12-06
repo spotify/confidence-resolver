@@ -21,3 +21,10 @@ aes-gcm = "0.10"
 sha2 = "0.10"
 hex = "0.4"
 wiremock = "0.6"
+arc-swap = "1"
+tracing = "0.1"
+
+# Optimise dependencies in dev and test builds: debug-built Cranelift takes seconds to compile a
+# module, which dominates the test suite.
+[profile.dev.package."*"]
+opt-level = 2

@@ -18,6 +18,9 @@ pub enum Filter {
     AlwaysSeen,
     /// Remembers keys in a shared memory that outlives generations.
     Dedupe(DedupeFilter),
+    /// Traps on every call. For tests of module calls that fail.
+    #[doc(hidden)]
+    Trap,
 }
 
 /// A fixed-size filter memory. Pass the same one to every generation to keep dedup history across
@@ -59,6 +62,10 @@ impl LinkedFilter {
                 module: compile(&const_seen_module(1))?,
                 memory: None,
             },
+            Filter::Trap => Self {
+                module: compile(&seen_module(&[0x00]))?, // unreachable
+                memory: None,
+            },
             Filter::Dedupe(d) => {
                 if !Engine::same(d.module.engine(), engine) {
                     return Err(Error::InvalidModule(
@@ -91,6 +98,11 @@ impl LinkedFilter {
 
 /// A module exporting seen(i64) -> i32 that returns v.
 fn const_seen_module(v: u8) -> Vec<u8> {
+    seen_module(&[0x41, v]) // i32.const v
+}
+
+/// A module exporting seen(i64) -> i32 with the given body instructions.
+fn seen_module(body: &[u8]) -> Vec<u8> {
     fn section(mut b: Vec<u8>, id: u8, body: &[u8]) -> Vec<u8> {
         b.push(id);
         b.push(body.len() as u8);
@@ -101,6 +113,6 @@ fn const_seen_module(v: u8) -> Vec<u8> {
     b = section(b, 1, &[1, 0x60, 1, 0x7e, 1, 0x7f]); // type (i64) -> i32
     b = section(b, 3, &[1, 0]); // one function of type 0
     b = section(b, 7, &[1, 4, b's', b'e', b'e', b'n', 0x00, 0]); // export "seen"
-    let code = [0, 0x41, v, 0x0b]; // no locals, i32.const v, end
+    let code = [&[0], body, &[0x0b]].concat(); // no locals, body, end
     section(b, 10, &[&[1, code.len() as u8][..], &code].concat())
 }
