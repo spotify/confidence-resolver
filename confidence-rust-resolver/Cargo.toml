@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = ["core"]
+
+[workspace.package]
+edition = "2021"
+license = "Apache-2.0"
+repository = "https://github.com/spotify/confidence-resolver"
+
+[workspace.dependencies]
+wasmtime = { version = "40", default-features = false, features = ["cranelift", "runtime", "threads", "std"] }
+prost = "0.13"
+prost-types = "0.13"
+prost-build = "0.13"
+protox = "0.7"
+thiserror = "2"
+getrandom = "0.3"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2"] }
+aes-gcm = "0.10"
+sha2 = "0.10"
+hex = "0.4"
+wiremock = "0.6"
