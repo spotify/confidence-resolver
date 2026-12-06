@@ -25,6 +25,11 @@ mod slot;
 pub mod pb {
     #![allow(clippy::all, missing_docs)]
     include!(concat!(env!("OUT_DIR"), "/protos.rs"));
+
+    /// The serialized FileDescriptorSet of these types and their dependencies, for proto3 JSON
+    /// transcoding with a reflection library.
+    pub const FILE_DESCRIPTOR_SET: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/descriptor.bin"));
 }
 
 pub use abi::Optional;

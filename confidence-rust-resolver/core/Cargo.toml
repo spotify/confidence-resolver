@@ -25,6 +25,7 @@ arc-swap.workspace = true
 tracing.workspace = true
 
 [build-dependencies]
+prost.workspace = true
 prost-build.workspace = true
 protox.workspace = true
 

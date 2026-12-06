@@ -15,6 +15,13 @@ fn main() {
         [root],
     )
     .expect("compile protos");
+    // The descriptors, for callers that transcode proto3 JSON at runtime.
+    let out = std::env::var("OUT_DIR").unwrap();
+    std::fs::write(
+        format!("{out}/descriptor.bin"),
+        prost::Message::encode_to_vec(&fds),
+    )
+    .expect("write descriptor set");
     prost_build::Config::new()
         .include_file("protos.rs")
         .compile_fds(fds)

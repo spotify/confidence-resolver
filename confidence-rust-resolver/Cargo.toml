@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core"]
+members = ["core", "cli"]
 
 [workspace.package]
 edition = "2021"
@@ -23,6 +23,15 @@ hex = "0.4"
 wiremock = "0.6"
 arc-swap = "1"
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "query"] }
+clap = { version = "4", features = ["derive", "env"] }
+prost-reflect = { version = "0.14", features = ["serde"] }
+serde_json = "1"
+base64 = "0.22"
+humantime = "2"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
 
 # Optimise dependencies in dev and test builds: debug-built Cranelift takes seconds to compile a
 # module, which dominates the test suite.
