@@ -40,7 +40,7 @@ For providers this means:
 |----------|--------|
 | [Go](./openfeature-provider/go/README.md) | Rewritten; released as release candidates |
 | [Java](./openfeature-provider/java/README.md) | Rewritten; released as release candidates |
-| [JavaScript/TypeScript](./openfeature-provider/js/README.md) | Reference, pending rewrite |
+| [JavaScript/TypeScript](./openfeature-provider/js/README.md) | Rewritten, not yet released |
 | [Python](./openfeature-provider/python/README.md) | Rewritten |
 | [Ruby](./openfeature-provider/ruby/README.md) | Reference, pending rewrite |
 | [Rust](./openfeature-provider/rust/README.md) | Reference, pending rewrite |

@@ -1,57 +1,47 @@
-# openfeature-provider/js Makefile
-# TypeScript OpenFeature provider
+# TypeScript OpenFeature provider. Targets follow the provider Makefile contract (see the root CLAUDE.md).
 
-ROOT := $(realpath $(CURDIR)/../..)
-
-# Stamps and inputs
 INSTALL_STAMP := .install.stamp
 BUILD_STAMP := .build.stamp
-GEN_DIR := src/proto
-GEN_TS := $(GEN_DIR)/test-only.ts $(GEN_DIR)/confidence/wasm/messages.ts $(GEN_DIR)/confidence/wasm/wasm_api.ts $(GEN_DIR)/confidence/flags/resolver/v1/types.ts $(GEN_DIR)/confidence/flags/resolver/v1/api.ts $(GEN_DIR)/confidence/flags/resolver/v1/internal_api.ts $(GEN_DIR)/confidence/flags/types/v1/types.ts
-PROTO_SRC := proto/test-only.proto $(ROOT)/openfeature-provider/proto/confidence/wasm/messages.proto $(ROOT)/openfeature-provider/proto/confidence/wasm/wasm_api.proto $(ROOT)/openfeature-provider/proto/confidence/flags/resolver/v1/types.proto $(ROOT)/openfeature-provider/proto/confidence/flags/resolver/v1/api.proto $(ROOT)/openfeature-provider/proto/confidence/flags/resolver/v1/internal_api.proto $(ROOT)/openfeature-provider/proto/confidence/flags/types/v1/types.proto
-SRC := $(shell find src -name '*.ts')
+GEN_STAMP := src/proto/.stamp
+PROTO_SRC := $(shell find ../proto -name '*.proto')
+SRC := $(shell find src -name '*.ts' -o -name '*.tsx' -o -name '*.wasm' | grep -v '^src/proto/')
 CONFIG := package.json yarn.lock tsconfig.json tsdown.config.ts vitest.config.ts
-WASM_ARTIFACT := $(ROOT)/wasm/confidence_resolver.wasm
 
-.PHONY: install build test clean 
+.PHONY: install build test test-e2e lint clean
 
-# Always build wasm if not in docker
-ifneq ($(IN_DOCKER_BUILD),1)
-.PHONY: build-wasm
-build-wasm:
-	@$(MAKE) -C $(ROOT) wasm/confidence_resolver.wasm
-$(BUILD_STAMP): | build-wasm
-endif
-
-# Install dependencies only when package manifests change
+# Install dependencies only when the manifests change.
 $(INSTALL_STAMP): package.json yarn.lock
 	yarn install --immutable
 	@touch $@
 
-# Generate TypeScript protos when sources or tools change
-$(GEN_TS): $(PROTO_SRC) $(INSTALL_STAMP)
-	@mkdir -p $(GEN_DIR)
+# Generate the TypeScript protos (git-ignored) from ../proto.
+$(GEN_STAMP): $(PROTO_SRC) $(INSTALL_STAMP)
 	yarn proto:gen
+	@touch $@
 
-$(BUILD_STAMP): $(WASM_ARTIFACT) $(INSTALL_STAMP) $(GEN_TS) $(SRC) $(CONFIG)
+install: $(INSTALL_STAMP) $(GEN_STAMP)
+
+$(BUILD_STAMP): $(INSTALL_STAMP) $(GEN_STAMP) $(SRC) $(CONFIG)
 	yarn build
 	@touch $@
 
-install: $(INSTALL_STAMP) $(GEN_TS)
-
 build: $(BUILD_STAMP)
 
-test: $(WASM_ARTIFACT) $(INSTALL_STAMP) $(GEN_TS)
-	yarn format:check
-	yarn typecheck
+# Unit tests (no credentials needed).
+test: $(INSTALL_STAMP) $(GEN_STAMP)
 	yarn test --run --exclude='**/*.e2e.test.ts'
 
-test-e2e: $(WASM_ARTIFACT) $(INSTALL_STAMP) $(GEN_TS)
+# End-to-end tests against the module CDN, ingestion and the hosted materialization store.
+test-e2e: $(INSTALL_STAMP) $(GEN_STAMP)
+	@test -n "$$CONFIDENCE_CLIENT_SECRET" -a -n "$$CONFIDENCE_CLIENT_ENCRYPTION_KEY" || \
+		(echo "CONFIDENCE_CLIENT_SECRET and CONFIDENCE_CLIENT_ENCRYPTION_KEY must be set" && exit 1)
 	yarn test --run e2e.test
 
-bench-local: $(BUILD_STAMP)
-	cd bench && DEBUG=* node bench.mjs -duration 30 -flag tutorial-feature -client-secret mkjJruAATQWjeY7foFIWfVAcBWnci2YF
+lint: $(INSTALL_STAMP) $(GEN_STAMP)
+	yarn format:check
+	yarn typecheck
 
 clean:
-	rm -rf node_modules dist src/proto $(INSTALL_STAMP) $(BUILD_STAMP)
+	rm -rf dist src/proto $(INSTALL_STAMP) $(BUILD_STAMP)
 
+.DEFAULT_GOAL := build

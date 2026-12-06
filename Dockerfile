@@ -144,6 +144,58 @@ COPY --from=openfeature-provider-python.build /src/openfeature-provider/python/d
 COPY --from=openfeature-provider-python.build /src/openfeature-provider/python/dist/*.tar.gz /
 
 # ==============================================================================
+# OpenFeature Provider (TypeScript)
+# ==============================================================================
+FROM node:22-bookworm-slim AS openfeature-provider-js.base
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends make protobuf-compiler libprotobuf-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && corepack enable
+
+# The repository layout: proto:gen reads ../proto, and the tests read ../testdata.
+WORKDIR /src/openfeature-provider/js
+
+COPY openfeature-provider/js/package.json openfeature-provider/js/yarn.lock openfeature-provider/js/.yarnrc.yml ./
+RUN yarn install --immutable
+
+COPY openfeature-provider/proto/ /src/openfeature-provider/proto/
+COPY openfeature-provider/testdata/ /src/openfeature-provider/testdata/
+COPY openfeature-provider/js/Makefile openfeature-provider/js/tsconfig.json openfeature-provider/js/tsdown.config.ts \
+     openfeature-provider/js/vitest.config.ts openfeature-provider/js/prettier.config.cjs \
+     openfeature-provider/js/.prettierignore openfeature-provider/js/README.md openfeature-provider/js/README-REACT.md \
+     openfeature-provider/js/CHANGELOG.md openfeature-provider/js/LICENSE ./
+COPY openfeature-provider/js/src/ ./src/
+RUN make install
+
+FROM openfeature-provider-js.base AS openfeature-provider-js.build
+RUN make build
+# Each public entry must be one self-contained bundle: an auto-split chunk (<name>-<hash>.js) would
+# give a second copy of shared modules, such as the React context.
+RUN split=$(find dist -type f -name '*.js' | grep -E -- '-[A-Za-z0-9]{8,}\.js$' || true); \
+    if [ -n "$split" ]; then echo "Bundle splitting detected; check tsdown.config.ts:"; echo "$split"; exit 1; fi
+
+FROM openfeature-provider-js.base AS openfeature-provider-js.test
+RUN make test
+
+FROM openfeature-provider-js.base AS openfeature-provider-js.lint
+RUN make lint
+
+FROM openfeature-provider-js.base AS openfeature-provider-js.test_e2e
+RUN --mount=type=secret,id=confidence_client_secret \
+    --mount=type=secret,id=confidence_client_encryption_key \
+    CONFIDENCE_CLIENT_SECRET=$(cat /run/secrets/confidence_client_secret) \
+    CONFIDENCE_CLIENT_ENCRYPTION_KEY=$(cat /run/secrets/confidence_client_encryption_key) \
+    make test-e2e
+
+# The npm tarball, for the release workflow to publish.
+FROM openfeature-provider-js.build AS openfeature-provider-js.pack
+RUN yarn pack --out package.tgz
+
+FROM scratch AS openfeature-provider-js.artifact
+COPY --from=openfeature-provider-js.pack /src/openfeature-provider/js/package.tgz /package.tgz
+
+# ==============================================================================
 # Cloudflare resolver (Worker and deployer)
 # ==============================================================================
 # Debian, not Alpine: wrangler's workerd is built for glibc.
@@ -219,6 +271,7 @@ FROM scratch AS e2e
 COPY --from=openfeature-provider-go.test_e2e /src/openfeature-provider/go/go.mod /markers/test-e2e-openfeature-go
 COPY --from=openfeature-provider-java.test_e2e /src/openfeature-provider/java/pom.xml /markers/test-e2e-openfeature-java
 COPY --from=openfeature-provider-python.test_e2e /src/openfeature-provider/python/pyproject.toml /markers/test-e2e-openfeature-python
+COPY --from=openfeature-provider-js.test_e2e /src/openfeature-provider/js/package.json /markers/test-e2e-openfeature-js
 COPY --from=confidence-cloudflare-resolver.test_e2e /src/confidence-cloudflare-resolver/package.json /markers/test-e2e-cloudflare-resolver
 
 # ==============================================================================
@@ -233,6 +286,9 @@ COPY --from=openfeature-provider-java.lint /src/openfeature-provider/java/pom.xm
 COPY --from=openfeature-provider-python.build /src/openfeature-provider/python/pyproject.toml /markers/build-openfeature-python
 COPY --from=openfeature-provider-python.test /src/openfeature-provider/python/pyproject.toml /markers/test-openfeature-python
 COPY --from=openfeature-provider-python.lint /src/openfeature-provider/python/pyproject.toml /markers/lint-openfeature-python
+COPY --from=openfeature-provider-js.build /src/openfeature-provider/js/package.json /markers/build-openfeature-js
+COPY --from=openfeature-provider-js.test /src/openfeature-provider/js/package.json /markers/test-openfeature-js
+COPY --from=openfeature-provider-js.lint /src/openfeature-provider/js/package.json /markers/lint-openfeature-js
 COPY --from=confidence-cloudflare-resolver.test /src/confidence-cloudflare-resolver/package.json /markers/test-cloudflare-resolver
 COPY --from=confidence-cloudflare-resolver.lint /src/confidence-cloudflare-resolver/package.json /markers/lint-cloudflare-resolver
 COPY --from=confidence-cloudflare-resolver.deployer_check /src/confidence-cloudflare-resolver/package.json /markers/deployer-check-cloudflare-resolver

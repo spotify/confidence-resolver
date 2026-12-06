@@ -32,6 +32,10 @@ run in the **`deployment` GitHub environment**. npm releases must publish rcs un
   (wheel and sdist) and uploads it to PyPI with trusted publishing (OIDC, `environment: deployment`).
   The release tag looks like `openfeature-provider-python-v0.16.0-rc1`; PEP 440 normalizes the
   version to `0.16.0rc1`.
+- **JS**: `publish-js-provider-release` runs when Release Please cuts a js release. It checks out the
+  release tag, builds the Dockerfile's `openfeature-provider-js.artifact` stage (the `yarn pack`
+  tarball) and publishes it to npm with trusted publishing (OIDC, `environment: deployment`) under
+  the `next` dist-tag. The release tag looks like `openfeature-provider-js-v0.26.0-rc1`.
 - **Cloudflare deployer**: when Release Please cuts a `confidence-cloudflare-resolver` release,
   `publish-cloudflare-deployer-image` builds the `confidence-cloudflare-resolver.deployer` stage
   from the release tag on amd64 and arm64 runners (with `DEPLOYER_VERSION` set to the version) and

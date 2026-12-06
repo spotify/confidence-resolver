@@ -1,6 +1,5 @@
 import type { JsonValue } from '@openfeature/core';
-import type { ResolveFlagsResponse } from './proto/confidence/flags/resolver/v1/api';
-import { ResolveReason } from './proto/confidence/flags/resolver/v1/types';
+import { type ResolveFlagsResponse, ResolveReason } from './proto/confidence/flags/resolver/v1/types';
 import { hasKey, base64FromBytes, bytesFromBase64 } from './util';
 import { ErrorCode, FlagObject, FlagValue, ResolutionDetails, ResolutionReason } from './types';
 import { Logger } from './logger';
@@ -86,7 +85,7 @@ export function resolve<T extends JsonValue>(
   if (flag.reason === 'MATERIALIZATION_NOT_SUPPORTED') {
     logger?.warn(
       `Flag '%s' requires materializations but no materialization store is configured. ` +
-        `Pass a MaterializationStore implementation or: 'CONFIDENCE_REMOTE_STORE' to createConfidenceServerProvider()`,
+        `Pass a MaterializationStore implementation or 'remote' as materializationStore to createConfidenceServerProvider()`,
       flagName,
     );
     return {

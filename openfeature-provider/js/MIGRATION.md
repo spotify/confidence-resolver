@@ -1,5 +1,7 @@
 # Guide on migration from "online" provider to Local provider
 
+> Upgrading the local provider from 0.25 or earlier? See [Upgrading from 0.25](./README.md#upgrading-from-025) instead.
+
 This should guide you from moving from `@spotify-confidence/openfeature-server-provider` ([repo](https://github.com/spotify/confidence-sdk-js/blob/main/packages/openfeature-server-provider)) to `@spotify-confidence/openfeature-server-provider-local` ([repo](https://github.com/spotify/confidence-resolver/tree/main/openfeature-provider/js)).
 
 ## What's changing?
@@ -43,8 +45,8 @@ const provider = createConfidenceServerProvider({
   flagClientSecret: 'your-client-secret', // this is the same client secret as before
   encryptionKey: process.env.CONFIDENCE_CLIENT_ENCRYPTION_KEY!,
   // initializeTimeout?: number
-  // flushInterval?: number
-  // fetch?: typeof fetch (Node <18 or custom transport)
+  // statePollInterval?: number
+  // fetch?: typeof fetch (custom transport)
 });
 ```
 
