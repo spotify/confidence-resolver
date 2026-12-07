@@ -6,9 +6,13 @@
   "files": [
     "/dist",
     "/README.md",
+    "/README-REACT.md",
     "/CHANGELOG.md",
     "/LICENSE"
   ],
+  "engines": {
+    "node": ">=20"
+  },
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {

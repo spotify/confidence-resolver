@@ -108,6 +108,8 @@ export class Fetcher {
     }
     if (response.status === 304) {
       await response.body?.cancel();
+      // Without an If-None-Match there is nothing it can mean; retry like any failed fetch.
+      if (!this.etag) throw new Error('module CDN: HTTP 304 to an unconditional request');
       throw new NotModified();
     }
     if (response.status === 408 || response.status === 429 || response.status >= 500) {

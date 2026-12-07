@@ -79,6 +79,14 @@ describe('Fetcher', () => {
     expect([header(0), header(1), header(2)]).toEqual([undefined, undefined, '"v2"']);
   });
 
+  it('fails a 304 to an unconditional request, retryably', async () => {
+    const { fetch } = server([() => new Response(null, { status: 304 })]);
+    const error = await (await create(fetch)).fetch().catch((e: unknown) => e);
+    expect(error).not.toBeInstanceOf(NotModified);
+    expect(error).not.toBeInstanceOf(TerminalError);
+    expect(String(error)).toMatch(/304/);
+  });
+
   it('registers the profile on the first 404 only, without following redirects', async () => {
     const notFound = () => new Response(null, { status: 404 });
     const { fetch, calls } = server([notFound, notFound]);

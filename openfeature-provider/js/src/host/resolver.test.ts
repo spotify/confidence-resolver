@@ -289,6 +289,59 @@ describe('Resolver', () => {
     });
   });
 
+  describe('memory', () => {
+    /** Runs `cycle` until warm, then asserts many more cycles don't grow the module's memory. */
+    async function stable(resolver: Resolver, cycle: (i: number) => Promise<unknown> | unknown) {
+      for (let i = 0; i < 200; i++) await cycle(i);
+      const before = resolver.memoryBytes();
+      for (let i = 0; i < 5_000; i++) await cycle(i);
+      expect(resolver.memoryBytes()).toBe(before);
+    }
+
+    it('is stable across resolve and flush', async () => {
+      const { resolver } = newResolver({ applyFilter: NEVER_SEEN });
+      await stable(resolver, async i => {
+        await resolve(resolver, `u${i}`, 'flags/plain');
+        resolver.flushLogs(ctx);
+      });
+    });
+
+    it('is stable across resolves suspended on the store and resumed', async () => {
+      const { resolver } = newResolver();
+      const store = new FakeStore([stickyRecord]);
+      await stable(resolver, async () => {
+        await resolve(resolver, 'u1', 'flags/sticky', true, store);
+        resolver.flushLogs(ctx);
+      });
+      expect(store.reads).toBeGreaterThan(5_000);
+    });
+
+    it('is stable across applyFlags', async () => {
+      const { resolver } = newResolver({ applyFilter: NEVER_SEEN });
+      const { resolveToken } = await resolve(resolver, 'u1', 'flags/plain', false);
+      const apply = ApplyFlagsRequest.fromPartial({
+        flags: [{ flag: 'flags/plain' }],
+        clientSecret: 'test-secret',
+        resolveToken,
+      });
+      await stable(resolver, () => {
+        resolver.applyFlags(apply, ctx);
+        resolver.flushLogs(ctx);
+      });
+    });
+
+    it('is stable on the instance that replaces a trapped one', async () => {
+      let trapping = true;
+      const { resolver } = newResolver({ applyFilter: fp => (trapping ? trap(fp) : NEVER_SEEN(fp)) });
+      await expect(resolve(resolver, 'u0', 'flags/plain')).rejects.toThrow(PoisonedError);
+      trapping = false;
+      await stable(resolver, async i => {
+        await resolve(resolver, `u${i}`, 'flags/plain');
+        resolver.flushLogs(ctx);
+      });
+    });
+  });
+
   describe('logs', () => {
     it('emits logs on flush', async () => {
       const { resolver, logs } = newResolver();
@@ -387,6 +440,21 @@ describe('Resolver', () => {
       const applyFilter: Filter = fp => (trapping ? trap(fp) : NEVER_SEEN(fp));
       return { ...newResolver({ applyFilter }), setTrapping: (on: boolean) => (trapping = on) };
     }
+
+    it('poisons the instance on any exception through the module, not only a trap', async () => {
+      let throwing = false;
+      const applyFilter: Filter = fp => {
+        if (throwing) throw new RangeError('Maximum call stack size exceeded');
+        return NEVER_SEEN(fp);
+      };
+      const { resolver, poisons } = newResolver({ applyFilter });
+      throwing = true;
+      await expect(resolve(resolver, 'u1', 'flags/plain')).rejects.toThrow(PoisonedError);
+      expect(poisons).toHaveLength(1);
+      expect(poisons[0]!.cause).toBeInstanceOf(RangeError);
+      throwing = false;
+      expect((await resolve(resolver, 'u2', 'flags/plain')).resolvedFlags).toHaveLength(1);
+    });
 
     it('drops the instance and recovers on the next call', async () => {
       const { resolver, poisons, setTrapping } = trappingResolver();

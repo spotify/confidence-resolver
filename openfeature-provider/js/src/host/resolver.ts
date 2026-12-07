@@ -359,16 +359,19 @@ class Instance {
     }
   }
 
-  /** Runs a module call. A trap poisons this instance: it is dropped and never entered again. */
+  /**
+   * Runs a module call. Any failure poisons this instance, as in the Go host: a trap, and anything
+   * else thrown through the module's frames (V8 reports a wasm stack overflow as a RangeError), leaves
+   * its state unknown. A poisoned instance is dropped and never entered again.
+   */
   call<T>(fn: (exports: Exports) => T): T {
     if (this.poisoned) throw new PoisonedError('module instance is poisoned');
     try {
       return fn(this.exports);
     } catch (error) {
-      if (!(error instanceof WebAssembly.RuntimeError)) throw error;
       this.poisoned = true;
       this.dropped(this);
-      const poisoned = new PoisonedError(`flag module trapped: ${error.message}`, error);
+      const poisoned = new PoisonedError(`flag module trapped: ${String(error)}`, error);
       this.config.onPoison(poisoned);
       throw poisoned;
     }
