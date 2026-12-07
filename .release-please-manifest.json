@@ -1,6 +1,6 @@
 {
   "openfeature-provider/go": "0.30.0-rc3",
   "openfeature-provider/java": "0.24.0-rc2",
-  "openfeature-provider/python": "0.16.0-rc1",
+  "openfeature-provider/python": "0.16.0-rc2",
   "confidence-cloudflare-resolver": "0.20.0-rc1"
 }
