@@ -7,12 +7,14 @@ import type {
   ProviderStatus,
   ResolutionDetails as OpenFeatureDetails,
   ServerProviderEvents,
+  TrackingEventDetails,
 } from '@openfeature/server-sdk';
 import {
   ClosedError,
   Engine,
   type EngineConfig,
   type ExposureMode,
+  ModuleFailedError,
   NotReadyError,
   TerminalError,
 } from './engine/engine';
@@ -161,8 +163,8 @@ export class ConfidenceServerProviderLocal implements Provider {
     }
   }
 
-  /** Not supported yet: tracked events are dropped. */
-  track(): void {
+  /** Not supported yet: tracked events are dropped. The parameters are kept for compatibility. */
+  track(_trackingEventName?: string, _context?: EvaluationContext, _details?: TrackingEventDetails): void {
     if (this.trackWarned) return;
     this.trackWarned = true;
     logger.warn('track() is not supported by this version of the provider; events are dropped');
@@ -207,6 +209,7 @@ export class ConfidenceServerProviderLocal implements Provider {
         return fail('PROVIDER_FATAL', String(error));
       }
       if (error instanceof NotReadyError) return fail('PROVIDER_NOT_READY', 'Provider is not ready');
+      if (error instanceof ModuleFailedError) return fail('GENERAL', error.message); // logged once by the engine
       logger.error('Flag evaluation for %s failed:', flagKey, error);
       return fail('GENERAL', String(error));
     }

@@ -48,6 +48,10 @@ export class Backend {
   registrations = 0;
   /** Status ingestion answers with. */
   ingestStatus = 200;
+  /** Awaited before the CDN answers, to hold a fetch in flight. */
+  cdnGate: Promise<void> | undefined;
+  /** Awaited before ingestion answers, to hold a delivery in flight. */
+  ingestGate: Promise<void> | undefined;
 
   /** Serves a test module (by name) or raw wasm, with a fresh ETag. */
   async publish(module: string | Uint8Array, logToken = 'log-token'): Promise<void> {
@@ -68,8 +72,9 @@ export class Backend {
   readonly fetch = (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = String(input);
     const headers = new Headers(init?.headers);
-    if (url.startsWith(CDN_URL)) {
+    if (new URL(url).origin === CDN_URL) {
       this.cdnRequests++;
+      await this.cdnGate;
       const artifact = this.artifact;
       if (typeof artifact === 'number') return new Response(null, { status: artifact });
       if (headers.get('If-None-Match') === artifact.etag) {
@@ -84,6 +89,7 @@ export class Backend {
     }
     if (url === INGEST_URL) {
       const body = new Uint8Array(init!.body as Uint8Array);
+      await this.ingestGate;
       if (this.ingestStatus === 200) {
         this.ingested.push({
           token: headers.get('Authorization')!.replace(/^Bearer /, ''),

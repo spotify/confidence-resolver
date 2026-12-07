@@ -182,6 +182,23 @@ describe('ConfidenceServerProviderLocal', () => {
     expect(provider.status).toBe('READY');
   });
 
+  it('rejects initialize at the deadline while the fetch is in flight, then emits one PROVIDER_READY', async () => {
+    const backend = new Backend();
+    await backend.publish('basic-st');
+    let release!: () => void;
+    backend.cdnGate = new Promise(r => (release = r));
+    const provider = newProvider(backend, { initializeTimeout: 50 });
+    let readyEvents = 0;
+    provider.events.addHandler('PROVIDER_READY' as never, () => void readyEvents++);
+    const started = Date.now();
+    await expect(provider.initialize()).rejects.toMatchObject({ code: ErrorCode.PROVIDER_NOT_READY });
+    expect(Date.now() - started).toBeLessThan(500);
+    release();
+    await new Promise(r => setTimeout(r, 50));
+    expect(readyEvents).toBe(1);
+    expect(provider.status).toBe('READY');
+  });
+
   it('rejects malformed options at construction', () => {
     const backend = new Backend();
     expect(() => newProvider(backend, { encryptionKey: 'abc' })).toThrow(/64 hexadecimal/);

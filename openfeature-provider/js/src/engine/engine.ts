@@ -20,7 +20,12 @@ import { checkModule } from '../host/signatures';
 import { Shipper } from '../ingest/shipper';
 import type { ApplyFlagsRequest } from '../proto/confidence/flags/resolver/v1/api';
 import type { ResolveFlagsRequest, ResolveFlagsResponse } from '../proto/confidence/flags/resolver/v1/types';
-import type { EvaluateRequest, ResolutionDetails } from '../proto/confidence/flags/wasm/v1/api';
+import {
+  type EvaluateRequest,
+  type ResolutionDetails,
+  WriteFlagLogsRequest,
+} from '../proto/confidence/flags/wasm/v1/api';
+import { ModuleTrapCause, ResolverTelemetry } from '../proto/confidence/flags/wasm/v1/telemetry';
 import { Scheduler } from './scheduler';
 
 export type ExposureMode = 'DEDUPLICATED' | 'ALL' | 'NONE';
@@ -52,6 +57,8 @@ export interface EngineConfig {
   cdnUrl?: string;
   registrationUrl?: string;
   ingestUrl?: string;
+  /** For tests: replaces the exposure filter. */
+  applyFilter?: Filter;
 }
 
 /** A failure retrying won't fix: a malformed key, a rejected credential, an invalid module. */
@@ -77,6 +84,55 @@ interface Generation {
   inFlight: number;
   /** Set once the generation is retired: runs when the last call in flight finishes. */
   onIdle?: () => void;
+  /** The module kept trapping: calls fail fast until a new module is published. */
+  givenUp?: boolean;
+}
+
+/** Times a module may trap, each time getting a fresh instance, before the engine gives up on it. */
+export const MAX_REPLACEMENTS = 3;
+
+/** The current module kept trapping and was given up on until a new one is published. */
+export class ModuleFailedError extends Error {
+  override name = 'ModuleFailedError';
+  constructor() {
+    super('the flag module keeps failing; serving defaults until a new module is published');
+  }
+}
+
+/**
+ * A WriteFlagLogsRequest reporting `n` module traps. Appended to a module's log payload, protobuf
+ * concatenation adds it to the payload's telemetry.
+ */
+export function trapTelemetry(n: number): Uint8Array {
+  return WriteFlagLogsRequest.encode(
+    WriteFlagLogsRequest.fromPartial({
+      telemetry: [
+        ResolverTelemetry.fromPartial({
+          moduleTraps: { points: [{ delta: BigInt(n), labels: [ModuleTrapCause.MODULE_TRAP_CAUSE_TRAP] }] },
+        }),
+      ],
+    }),
+  ).finish();
+}
+
+/**
+ * Resolves true when `p` does within `ms`, false when time runs out first; rejects if `p` does in
+ * time. `p` carries on either way.
+ */
+async function withDeadline(p: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([p.then(() => true), new Promise<false>(r => (timer = setTimeout(() => r(false), ms)))]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a);
+  out.set(b, a.length);
+  return out;
 }
 
 /** Collects the log deliveries a call starts, so the caller can await them. */
@@ -89,6 +145,10 @@ export class Engine {
   private current: Generation | undefined;
   private closed = false;
   private notifyReady = false;
+  /** Traps not yet reported; the next flag-log batch carries them. */
+  private traps = 0;
+  /** Traps since the current module last wrote logs, or was published. */
+  private replacements = 0;
   private loading: Promise<void> | undefined;
   /** Retired generations waiting for their last call in flight; close waits for them. */
   private readonly retiring = new Set<Promise<void>>();
@@ -104,11 +164,13 @@ export class Engine {
     private readonly fetcher: Fetcher,
   ) {
     const filterModule = new WebAssembly.Module(dedupeFilterWasm());
-    this.applyFilter = {
-      DEDUPLICATED: () => dedupeFilter(filterModule, APPLY_FILTER_PAGES),
-      ALL: () => NEVER_SEEN,
-      NONE: () => ALWAYS_SEEN,
-    }[config.exposureMode ?? 'DEDUPLICATED']();
+    this.applyFilter =
+      config.applyFilter ??
+      {
+        DEDUPLICATED: () => dedupeFilter(filterModule, APPLY_FILTER_PAGES),
+        ALL: () => NEVER_SEEN,
+        NONE: () => ALWAYS_SEEN,
+      }[config.exposureMode ?? 'DEDUPLICATED']();
     this.schemaFilter = dedupeFilter(filterModule, SCHEMA_FILTER_PAGES);
     this.shipper = new Shipper({
       reportFailure: e => config.logger.warn('flag-log delivery', e),
@@ -146,28 +208,37 @@ export class Engine {
   /**
    * Installs the first module, retrying until `initTimeoutMs`, then starts the scheduler. Throws
    * TerminalError if loading can't succeed (nothing is polled then), or NotReadyError if no module
-   * arrived in time: the engine keeps polling and calls `onReady` once one installs.
+   * arrived in time. The deadline bounds the wait, not the load: a load in flight at the deadline
+   * carries on, the engine keeps polling, and `onReady` is called once a module installs.
    */
   async start(initTimeoutMs: number): Promise<void> {
     const deadline = Date.now() + initTimeoutMs;
     const retryMs = this.config.retryIntervalMs ?? 1_000;
+    let lastError: unknown = new Error('timed out');
     for (;;) {
+      const remaining = deadline - Date.now();
       try {
-        await this.load();
-        break;
+        if (remaining > 0 && (await withDeadline(this.load(), remaining))) break;
       } catch (error) {
         if (error instanceof TerminalError || this.closed) throw error;
-        if (Date.now() + retryMs > deadline) {
-          this.notifyReady = true;
-          this.scheduler.start();
-          throw new NotReadyError(
-            `no flag module within ${initTimeoutMs} ms (serving defaults, still polling): ${(error as Error).message}`,
-            { cause: error },
-          );
+        lastError = error;
+        if (Date.now() + retryMs <= deadline) {
+          this.config.logger.warn('loading the flag module failed; retrying', error);
+          await new Promise(r => setTimeout(r, retryMs));
+          continue;
         }
-        this.config.logger.warn('loading the flag module failed; retrying', error);
-        await new Promise(r => setTimeout(r, retryMs));
       }
+      // Out of time. Report readiness later, unless a module installed just now.
+      this.notifyReady = true;
+      if (this.current) {
+        this.notifyReady = false;
+        break;
+      }
+      this.scheduler.start();
+      throw new NotReadyError(
+        `no flag module within ${initTimeoutMs} ms (serving defaults, still polling): ${(lastError as Error).message}`,
+        { cause: lastError },
+      );
     }
     this.scheduler.start();
   }
@@ -208,7 +279,8 @@ export class Engine {
 
   /** Prometheus (or OpenMetrics) text of the current module, empty before the first one. */
   metrics(openMetrics = false): string {
-    return this.current?.resolver.metrics(openMetrics) ?? '';
+    const g = this.current;
+    return g && !g.givenUp ? g.resolver.metrics(openMetrics) : '';
   }
 
   /**
@@ -268,6 +340,7 @@ export class Engine {
     }
     if (this.closed) return;
     let resolver: Resolver;
+    const g: Generation = { resolver: undefined as unknown as Resolver, inFlight: 0 };
     try {
       checkModule(module.wasm);
       const compiled = await WebAssembly.compile(module.wasm as Uint8Array<ArrayBuffer>);
@@ -276,13 +349,14 @@ export class Engine {
         module: compiled,
         applyFilter: this.applyFilter,
         schemaFilter: this.schemaFilter,
-        writeLogs: bytes => this.shipper.send(bytes, logToken),
+        writeLogs: bytes => {
+          this.replacements = 0; // the module works well enough to write logs
+          const n = this.traps;
+          this.traps = 0;
+          return this.shipper.send(n > 0 ? concat(bytes, trapTelemetry(n)) : bytes, logToken);
+        },
         reportFailure: e => this.config.logger.warn('flag-module host callback failed', e),
-        onPoison: e =>
-          this.config.logger.error(
-            'flag module trapped; its buffered flag logs are lost, the next call starts afresh',
-            e,
-          ),
+        onPoison: e => this.trapped(g, logToken, e),
       });
       resolver.warm();
     } catch (error) {
@@ -294,9 +368,11 @@ export class Engine {
     }
     if (this.closed) return;
     const old = this.current;
-    this.current = { resolver, inFlight: 0 };
+    g.resolver = resolver;
+    this.current = g;
+    this.replacements = 0; // a new module gets its own replacements
     this.fetcher.accept(module.etag);
-    if (old) await this.retire(old);
+    if (old) this.retire(old);
     else if (this.notifyReady) {
       this.notifyReady = false;
       this.config.onReady?.();
@@ -304,24 +380,22 @@ export class Engine {
   }
 
   /**
-   * Flushes a generation that is no longer published, once its calls in flight finish. Resolves
-   * when the flush's deliveries settle if it ran at once (the epoch awaits them); a flush deferred
-   * to the last call hands them to that call's request.
+   * Flushes a generation that is no longer published, once its calls in flight finish. Doesn't
+   * wait for the deliveries: the shipper tracks them and close drains them, so a slow ingest never
+   * holds up the poll that installed the next module.
    */
-  private async retire(g: Generation): Promise<void> {
-    if (g.inFlight > 0) {
-      const flushed: Promise<void> = new Promise<void>(resolve => {
-        g.onIdle = () => {
-          this.flushGeneration(g, this.callContext);
-          resolve();
-        };
-      }).finally(() => this.retiring.delete(flushed));
-      this.retiring.add(flushed);
+  private retire(g: Generation): void {
+    if (g.inFlight === 0) {
+      this.flushGeneration(g, this.callContext);
       return;
     }
-    const ctx = collecting();
-    this.flushGeneration(g, ctx);
-    await ctx.settled();
+    const flushed: Promise<void> = new Promise<void>(resolve => {
+      g.onIdle = () => {
+        this.flushGeneration(g, this.callContext);
+        resolve();
+      };
+    }).finally(() => this.retiring.delete(flushed));
+    this.retiring.add(flushed);
   }
 
   private flushGeneration(g: Generation, ctx: Context): void {
@@ -341,9 +415,29 @@ export class Engine {
     await ctx.settled();
   }
 
+  /**
+   * A call on `g` trapped. The host gives the next call a fresh instance; after MAX_REPLACEMENTS
+   * traps without the module writing logs in between, the engine gives up on it instead, and
+   * reports the traps on their own, since a given-up module writes no logs.
+   */
+  private trapped(g: Generation, logToken: string, error: unknown): void {
+    this.traps++;
+    this.config.logger.error(
+      'flag module trapped; its buffered flag logs are lost, the next call starts afresh',
+      error,
+    );
+    if (g !== this.current || g.givenUp) return;
+    if (++this.replacements <= MAX_REPLACEMENTS) return;
+    g.givenUp = true;
+    this.config.logger.error('flag module keeps trapping; giving up on it until a new module is published');
+    void this.shipper.send(trapTelemetry(this.traps), logToken);
+    this.traps = 0;
+  }
+
   private acquire(): Generation {
     const g = this.current;
     if (!g) throw this.closed ? new ClosedError() : new NotReadyError('no flag module installed yet');
+    if (g.givenUp) throw new ModuleFailedError();
     g.inFlight++;
     return g;
   }

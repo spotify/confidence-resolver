@@ -65,7 +65,9 @@ export async function importModuleKey(hex: string): Promise<CryptoKey> {
 export async function moduleUrl(cdnUrl: string, clientSecret: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(clientSecret)));
   const hash = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
-  return `${cdnUrl.replace(/\/+$/, '')}/modules/${hash}/${PROFILE.toLowerCase()}.wasm.enc`;
+  let base = cdnUrl;
+  while (base.endsWith('/')) base = base.slice(0, -1);
+  return `${base}/modules/${hash}/${PROFILE.toLowerCase()}.wasm.enc`;
 }
 
 /** Polls one credential's module, with ETags for conditional requests. */

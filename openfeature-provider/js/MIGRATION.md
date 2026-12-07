@@ -12,7 +12,7 @@ This migration moves from an **"online" evaluation model** (network call per fla
 - **Higher throughput** for high-traffic applications
 - **Better resilience** (continues working with cached state if temporarily disconnected)
 
-The provider now uses client secret header authentication, simplifying the setup by requiring only the `flagClientSecret`.
+The provider now uses client secret header authentication. Setup requires the `flagClientSecret` and the credential's `encryptionKey` (64 hexadecimal characters, from [Confidence Admin](https://app.confidence.spotify.com/admin/clients)).
 
 ## Dependencies
 
@@ -75,8 +75,8 @@ The old provider used `timeout` to control network request timeouts for each fla
 
 The new provider works differently:
 
-- Flag evaluations happen **locally in WebAssembly** (no network calls during evaluation)
-- The optional `initializeTimeout` parameter (default: 30 seconds) controls how long to wait for the initial resolver state fetch
+- Flag evaluations happen **locally in WebAssembly**, with no remote resolve call (flags that use the remote materialization store still read it over the network)
+- The optional `initializeTimeout` parameter (default: 60 seconds) controls how long to wait for the initial flag module
 - You typically don't need to configure timeouts anymore
 
 **Migration**: Remove the `timeout` parameter. If you need to control initialization wait time, use `initializeTimeout` instead.

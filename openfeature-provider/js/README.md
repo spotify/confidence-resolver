@@ -11,7 +11,8 @@ flags locally for minimal latency.
 ## Features
 
 - **Local resolution**: evaluates flags in a WebAssembly module compiled from your client's flags,
-  fetched from the Confidence CDN. No network calls during evaluation.
+  fetched from the Confidence CDN. No remote resolve call per evaluation (flags that use the
+  [remote materialization store](#remote-store) read it over the network).
 - **Automatic sync**: picks up a new flag module as flags change.
 - **Exposure logging** and resolve analytics, batched to the Confidence backend.
 - **[React integration](./README-REACT.md)** for Next.js App Router and Pages Router.
@@ -234,6 +235,9 @@ using the OpenFeature API keeps working; these options and exports changed:
 | `./node` and `./fetch` entry points | Removed: import from the package root everywhere |
 | `wasmPath`, `wasmUrl` | Removed: there is no resolver wasm in the package |
 | `track()` | Not supported yet: logs a warning once and does nothing |
+| `ProviderOptionsExt` (type) | `ProviderOptions` |
+| `provider.updateState()` | Removed, with no public replacement: the provider polls every `statePollInterval` |
+| `provider.flush()` | Removed, with no public replacement: flag logs flush every 30 s; `onClose()` flushes and shuts the provider down |
 | Node.js 18+ | Node.js 20+ |
 
 Also:

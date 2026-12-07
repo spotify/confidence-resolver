@@ -3,7 +3,46 @@ import type { MaterializationStore } from '../host/resolver';
 import { ResolveFlagsRequest, ResolveReason } from '../proto/confidence/flags/resolver/v1/types';
 import type { Materialization_Record } from '../proto/confidence/flags/wasm/v1/api';
 import { Backend, testModule } from '../testutil/backend';
-import { ClosedError, Engine, type EngineConfig, NotReadyError, TerminalError } from './engine';
+import { type Filter, NEVER_SEEN } from '../host/filter';
+import { ModuleTrapCause } from '../proto/confidence/flags/wasm/v1/telemetry';
+import {
+  ClosedError,
+  Engine,
+  type EngineConfig,
+  MAX_REPLACEMENTS,
+  ModuleFailedError,
+  NotReadyError,
+  TerminalError,
+} from './engine';
+
+// (func (param i64) (result i32) unreachable), exported as `seen`.
+const trap = new WebAssembly.Instance(
+  new WebAssembly.Module(
+    new Uint8Array([
+      0, 97, 115, 109, 1, 0, 0, 0, 1, 6, 1, 0x60, 1, 0x7e, 1, 0x7f, 3, 2, 1, 0, 7, 8, 1, 4, 115, 101, 101, 110, 0, 0,
+      10, 5, 1, 3, 0, 0x00, 0x0b,
+    ]),
+  ),
+).exports.seen as Filter;
+
+/** An exposure filter that traps while `on`. */
+function trapSwitch() {
+  const s: { on: boolean; filter: Filter } = {
+    on: false,
+    filter: ((fp: bigint) => (s.on ? trap(fp) : NEVER_SEEN(fp))) as Filter,
+  };
+  return s;
+}
+
+/** Module traps reported across every ingested batch. */
+const reportedTraps = (backend: Backend) =>
+  backend.ingested
+    .flatMap(i => i.request.telemetry)
+    .flatMap(t => t.moduleTraps?.points ?? [])
+    .reduce((n, p) => {
+      expect(p.labels).toEqual([ModuleTrapCause.MODULE_TRAP_CAUSE_TRAP]);
+      return n + Number(p.delta);
+    }, 0);
 
 function newEngine(backend: Backend, overrides: Partial<EngineConfig> = {}) {
   const warnings: string[] = [];
@@ -91,6 +130,66 @@ describe('Engine', () => {
     expect(backend.ingested.at(-1)?.token).toBe('token-2');
   });
 
+  it('reports a trap with the next flag logs', async () => {
+    const backend = new Backend();
+    await backend.publish('basic-st');
+    const sw = trapSwitch();
+    const e = await newEngine(backend, { applyFilter: sw.filter }).engine;
+    await e.start(1_000);
+    sw.on = true;
+    await expect(e.resolve(request('u1'))).rejects.toThrow();
+    sw.on = false;
+    await e.resolve(request('u2'));
+    await e.close(1_000);
+    expect(reportedTraps(backend)).toBe(1);
+    expect(backend.assigned()).toBe(1);
+  });
+
+  it('gives up on a module that keeps trapping, until a new one is published', async () => {
+    const backend = new Backend();
+    await backend.publish('basic-st');
+    const sw = trapSwitch();
+    const { engine, errors } = newEngine(backend, { applyFilter: sw.filter });
+    const e = await engine;
+    await e.start(1_000);
+    sw.on = true;
+    for (let i = 0; i <= MAX_REPLACEMENTS; i++) await expect(e.resolve(request(`u${i}`))).rejects.toThrow();
+    await expect(e.resolve(request('u'))).rejects.toBeInstanceOf(ModuleFailedError); // fails fast
+    expect(e.metrics(false)).toBe('');
+    expect(errors.filter(m => m.includes('giving up'))).toHaveLength(1);
+    await new Promise(r => setTimeout(r, 0));
+    expect(reportedTraps(backend)).toBe(MAX_REPLACEMENTS + 1); // sent on their own
+
+    sw.on = false;
+    await backend.publish('basic-st');
+    await poll(e);
+    await e.resolve(request('u'));
+    sw.on = true; // the new module gets a fresh budget
+    for (let i = 0; i < MAX_REPLACEMENTS; i++) await expect(e.resolve(request(`v${i}`))).rejects.toThrow();
+    sw.on = false;
+    await e.resolve(request('w'));
+    await e.close(1_000);
+  });
+
+  it('installs the next module while a retired one is still delivering its logs', async () => {
+    const backend = new Backend();
+    await backend.publish('basic-st', 'token-1');
+    const e = await newEngine(backend).engine;
+    await e.start(1_000);
+    await e.resolve(request('u1'));
+    let release!: () => void;
+    backend.ingestGate = new Promise(r => (release = r));
+    await backend.publish('intake-st', 'token-2');
+    await poll(e); // retires the first module; its delivery is held open
+    await backend.publish('basic-st', 'token-3');
+    await poll(e);
+    expect((await e.resolve(request('u1'))).resolvedFlags[0]?.flag).toBe('flags/plain');
+    expect(backend.ingested).toEqual([]);
+    release();
+    await e.close(1_000);
+    expect(backend.ingested.map(i => i.token)).toContain('token-1');
+  });
+
   it('retires a module only once a resolve suspended on it returns', async () => {
     const backend = new Backend();
     await backend.publish('basic-st', 'token-1');
@@ -144,6 +243,24 @@ describe('Engine', () => {
     await expect(e.resolve(request('u1'))).rejects.toBeInstanceOf(NotReadyError);
     await backend.publish('basic-st');
     await poll(e);
+    expect(ready).toBe(1);
+    expect((await e.resolve(request('u1'))).resolvedFlags).toHaveLength(1);
+    await e.close(1_000);
+  });
+
+  it('gives up waiting at the deadline while a fetch is in flight, and signals ready once it lands', async () => {
+    const backend = new Backend();
+    await backend.publish('basic-st');
+    let release!: () => void;
+    backend.cdnGate = new Promise(r => (release = r));
+    let ready = 0;
+    const e = await newEngine(backend, { onReady: () => ready++ }).engine;
+    const started = Date.now();
+    await expect(e.start(50)).rejects.toBeInstanceOf(NotReadyError);
+    expect(Date.now() - started).toBeLessThan(500);
+    expect(ready).toBe(0);
+    release();
+    await new Promise(r => setTimeout(r, 20));
     expect(ready).toBe(1);
     expect((await e.resolve(request('u1'))).resolvedFlags).toHaveLength(1);
     await e.close(1_000);
