@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.0-rc2](https://github.com/spotify/confidence-resolver/compare/confidence-cloudflare-resolver-v0.20.0-rc1...confidence-cloudflare-resolver-v0.20.0-rc2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **cloudflare:** redeploy when worker config changes ([#737](https://github.com/spotify/confidence-resolver/issues/737)) ([bb75502](https://github.com/spotify/confidence-resolver/commit/bb755021e2bca131163c2df4523c6b437049bcce))
+
 ## [0.20.0-rc1](https://github.com/spotify/confidence-resolver/compare/confidence-cloudflare-resolver-v0.19.0...confidence-cloudflare-resolver-v0.20.0-rc1) (2026-12-02)
 
 
