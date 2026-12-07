@@ -369,7 +369,14 @@ Logs held in an isolate when Cloudflare evicts it are lost, as Workers have no s
   and key format are unchanged, so the first run upgrades the existing Worker in place and keeps
   its assignments and its resolve-token key.
 - **No more queues or metrics KV.** Flag logs go straight to Confidence; there is no
-  `/metrics` endpoint or `/v1/events:publish`. The deployer lists the queues
+  `/metrics` endpoint or `/v1/events:publish`. Before the first deploy, detach the queue consumers
+  the previous Worker still has on `events-queue`, `flag-logs-queue` and each `flag-logs-queue-<n>`
+  shard (`npx wrangler queues consumer remove <queue> <worker>` per queue, or Queues in the
+  dashboard). They outlive the old config, and while one is attached Cloudflare rejects the new
+  Worker's deploy with `Queue handler is missing [code: 11001]` because the new Worker has no
+  `queue()` handler. Detaching doesn't touch resolves, so the cutover stays zero-downtime; flag
+  logs and events still sitting in the queues then go undelivered, unless a temporary drain
+  consumer picks them up within the queue's retention period. The deployer lists the queues
   (`flag-logs-queue*`, `events-queue`) and `resolver-metrics` namespace it finds but never deletes
   them: delete them once the new Worker is running.
 - **Retired settings,** ignored with a warning: `ENABLE_METRICS`, `ENABLE_APPLY_DEDUP`,
