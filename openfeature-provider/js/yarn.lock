@@ -127,6 +127,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@bufbuild/protobuf@npm:^2.14.1":
+  version: 2.17.0
+  resolution: "@bufbuild/protobuf@npm:2.17.0"
+  checksum: 10c0/29140e179408e9ed8601843f6c423658bd130e5cc2e4da470b7a305e4500054872f6f5f62884dc8a1652e85beed19bd5ba6d9482c323e773db84a6c26c183957
+  languageName: node
+  linkType: hard
+
 "@bufbuild/protobuf@npm:^2.9.0":
   version: 2.9.0
   resolution: "@bufbuild/protobuf@npm:2.9.0"
@@ -857,8 +864,8 @@ __metadata:
     react: "npm:^19"
     react-dom: "npm:^19.2.3"
     rolldown: "npm:1.0.0-beta.38"
-    ts-proto: "npm:^2.7.3"
-    tsdown: "npm:latest"
+    ts-proto: "npm:^2.18.5"
+    tsdown: "npm:0.15.1"
     typescript: "npm:^5.9.3"
     vitest: "npm:^4.1.7"
   peerDependencies:
@@ -2903,39 +2910,39 @@ __metadata:
   languageName: node
   linkType: hard
 
-"ts-poet@npm:^6.12.0":
-  version: 6.12.0
-  resolution: "ts-poet@npm:6.12.0"
+"ts-poet@npm:^6.12.1":
+  version: 6.12.1
+  resolution: "ts-poet@npm:6.12.1"
   dependencies:
     dprint-node: "npm:^1.0.8"
-  checksum: 10c0/605ac770055259b618ba657b88995f7851d8a6106d9c335e71c8442be51a9b8a87c501aa7ab4babb43700a32ff47dc1cd877f78892c15166ded87c311c878735
+  checksum: 10c0/f0f6bfdb06c4b30f32705db4cd92d12d510198cb9dbd19676706124da4235f0e7853064b0c3c781801c0e81aac5a01c2fa7827f77925d5b1d33f506bfc46b19f
   languageName: node
   linkType: hard
 
-"ts-proto-descriptors@npm:2.0.0":
-  version: 2.0.0
-  resolution: "ts-proto-descriptors@npm:2.0.0"
+"ts-proto-descriptors@npm:2.1.0":
+  version: 2.1.0
+  resolution: "ts-proto-descriptors@npm:2.1.0"
   dependencies:
     "@bufbuild/protobuf": "npm:^2.0.0"
-  checksum: 10c0/a4f47a6db7de6b328a5b22bb0bed2a0dac929c28002567613db7980e0a8392b9148530e432a602a8c6b2cfda9909be9568a2e5c545f5624bb5d5eba52031c059
+  checksum: 10c0/5695def6c31b7f3f8561876361a2db9f1ad859613fdcf1c7ffd093c3477fea4552ccccef9c99cd63ca2a215a7187e20e0de1fc942e2996d6671c25c6b190bf31
   languageName: node
   linkType: hard
 
-"ts-proto@npm:^2.7.3":
-  version: 2.7.7
-  resolution: "ts-proto@npm:2.7.7"
+"ts-proto@npm:^2.18.5":
+  version: 2.23.9
+  resolution: "ts-proto@npm:2.23.9"
   dependencies:
-    "@bufbuild/protobuf": "npm:^2.0.0"
+    "@bufbuild/protobuf": "npm:^2.14.1"
     case-anything: "npm:^2.1.13"
-    ts-poet: "npm:^6.12.0"
-    ts-proto-descriptors: "npm:2.0.0"
+    ts-poet: "npm:^6.12.1"
+    ts-proto-descriptors: "npm:2.1.0"
   bin:
     protoc-gen-ts_proto: protoc-gen-ts_proto
-  checksum: 10c0/fa0daf0b6d635ab87c950c4a1c79722d80cd3d3800e950a6dd36aad68cec4c39a2bb66b96f45c8fe0302672dbb571ffa5a6baa0a05702642e729a382efdc0dbc
+  checksum: 10c0/43fbfef5460ef8bf8827752a056c2f7dcdfce8e7f85eaf87ac863f51c5091e40bacaabdfe2ca52aedfe988afa63b48fa97efbafe6ef7ff8cfb54d76a2a869918
   languageName: node
   linkType: hard
 
-"tsdown@npm:latest":
+"tsdown@npm:0.15.1":
   version: 0.15.1
   resolution: "tsdown@npm:0.15.1"
   dependencies:

@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 
 it('bundles the local provider without Node runtime dependencies', async () => {
   const bundle = await rolldown({
-    input: fileURLToPath(new URL('./ConfidenceServerProviderLocal.ts', import.meta.url)),
+    input: fileURLToPath(new URL('./index.ts', import.meta.url)),
     platform: 'browser',
     external: ['@bufbuild/protobuf/wire', 'debug'],
     onwarn(warning, defaultHandler) {

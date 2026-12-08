@@ -2,7 +2,7 @@
 # Local development commands - delegates to the providers' Makefiles.
 
 # Providers rewritten on state-to-wasm modules. The others are API reference and don't build.
-PROVIDERS := go java python
+PROVIDERS := go java python js
 # Every directory make walks: the providers and the Cloudflare resolver.
 COMPONENTS := $(PROVIDERS:%=openfeature-provider/%) confidence-cloudflare-resolver
 

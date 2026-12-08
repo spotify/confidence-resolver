@@ -25,29 +25,10 @@ const reactBase = defineConfig({
 });
 
 export default defineConfig([
-  // Default: inlined WASM as data URL (works everywhere)
+  // The provider: one entry for every runtime (the flag module is fetched at runtime)
   {
-    entry: './src/index.inlined.ts',
+    entry: './src/index.ts',
     platform: 'neutral',
-    inputOptions: {
-      moduleTypes: {
-        '.wasm': 'dataurl',
-      },
-    },
-    ...base,
-  },
-  // ./node: uses fs.readFile (traditional Node.js)
-  {
-    entry: './src/index.node.ts',
-    platform: 'node',
-    copy: ['../../wasm/confidence_resolver.wasm', '../../wasm/confidence_event_engine.wasm'],
-    ...base,
-  },
-  // ./fetch: uses fetch + URL (Deno, Bun, browsers with good bundlers)
-  {
-    entry: './src/index.fetch.ts',
-    platform: 'neutral',
-    copy: ['../../wasm/confidence_resolver.wasm', '../../wasm/confidence_event_engine.wasm'],
     ...base,
   },
   // React server component

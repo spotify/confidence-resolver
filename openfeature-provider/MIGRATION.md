@@ -4,8 +4,9 @@
 > This guide covers the release candidates built from this branch — the state2wasm line, where
 > each credential's flags are compiled into a flag module fetched from the Confidence CDN.
 > Rewritten so far: Java (`0.24.0-rc`, from `0.23`), Go (`0.30.0-rc`, from `0.29`), Python
-> (`0.16.0rc`, from `0.15`). The JavaScript, Ruby and Rust providers are not rewritten yet; keep
-> using their `main` releases.
+> (`0.16.0rc`, from `0.15`). JavaScript is rewritten but not yet released (see its
+> [upgrade notes](js/README.md#upgrading-from-025)). The Ruby and Rust providers are not rewritten
+> yet; keep using their `main` releases.
 
 See the [repository README](../README.md) for what the rewrite changes and why, and the
 [Integration Guide](INTEGRATION_GUIDE.md) for concepts shared with the `main` providers.

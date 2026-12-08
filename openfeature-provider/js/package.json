@@ -4,25 +4,21 @@
   "description": "Spotify Confidence Open Feature provider",
   "type": "module",
   "files": [
-    "dist",
-    "README.md",
-    "CHANGELOG.md",
-    "LICENSE"
+    "/dist",
+    "/README.md",
+    "/README-REACT.md",
+    "/CHANGELOG.md",
+    "/LICENSE"
   ],
-  "main": "./dist/index.inlined.js",
-  "types": "./dist/index.inlined.d.ts",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.inlined.d.ts",
-      "default": "./dist/index.inlined.js"
-    },
-    "./node": {
-      "types": "./dist/index.node.d.ts",
-      "default": "./dist/index.node.js"
-    },
-    "./fetch": {
-      "types": "./dist/index.fetch.d.ts",
-      "default": "./dist/index.fetch.js"
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
     },
     "./react-server": {
       "types": "./dist/server.d.ts",
@@ -53,7 +49,7 @@
     "format:check": "prettier --config prettier.config.cjs -c .",
     "test": "vitest",
     "typecheck": "tsc --noEmit",
-    "proto:gen": "rm -rf src/proto && mkdir -p src/proto && protoc --plugin=node_modules/.bin/protoc-gen-ts_proto --ts_proto_opt useOptionals=messages --ts_proto_opt esModuleInterop=true --ts_proto_out src/proto -Iproto -I../../openfeature-provider/proto test-only.proto ../../openfeature-provider/proto/confidence/wasm/messages.proto ../../openfeature-provider/proto/confidence/wasm/wasm_api.proto ../../openfeature-provider/proto/confidence/flags/resolver/v1/types.proto ../../openfeature-provider/proto/confidence/flags/resolver/v1/api.proto ../../openfeature-provider/proto/confidence/flags/resolver/v1/internal_api.proto ../../openfeature-provider/proto/confidence/flags/types/v1/types.proto ../../openfeature-provider/proto/confidence/flags/types/v1/target.proto ../../openfeature-provider/proto/confidence/flags/admin/v1/resolver.proto ../../openfeature-provider/proto/confidence/events/v1/types.proto ../../openfeature-provider/proto/confidence/events/v1/api.proto ../../openfeature-provider/proto/confidence/events/wasm/v1/wasm_api.proto"
+    "proto:gen": "rm -rf src/proto && mkdir -p src/proto && protoc --plugin=node_modules/.bin/protoc-gen-ts_proto --ts_proto_opt useOptionals=messages --ts_proto_opt esModuleInterop=true --ts_proto_opt forceLong=bigint --ts_proto_out src/proto -I../proto ../proto/confidence/flags/wasm/v1/api.proto ../proto/confidence/flags/wasm/v1/client_module.proto ../proto/confidence/flags/resolver/v1/api.proto"
   },
   "dependencies": {
     "@bufbuild/protobuf": "^2.9.0"
@@ -77,8 +73,8 @@
     "react": "^19",
     "react-dom": "^19.2.3",
     "rolldown": "1.0.0-beta.38",
-    "ts-proto": "^2.7.3",
-    "tsdown": "latest",
+    "ts-proto": "^2.18.5",
+    "tsdown": "0.15.1",
     "typescript": "^5.9.3",
     "vitest": "^4.1.7"
   },

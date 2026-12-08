@@ -37,6 +37,14 @@
         "src/confidence/version.py"
       ]
     },
+    "openfeature-provider/js": {
+      "release-type": "node",
+      "component": "openfeature-provider-js",
+      "changelog-path": "CHANGELOG.md",
+      "extra-files": [
+        "src/version.ts"
+      ]
+    },
     "confidence-cloudflare-resolver": {
       "release-type": "node",
       "changelog-path": "CHANGELOG.md",

@@ -1,5 +1,7 @@
 # Guide on migration from "online" provider to Local provider
 
+> Upgrading the local provider from 0.25 or earlier? See [Upgrading from 0.25](./README.md#upgrading-from-025) instead.
+
 This should guide you from moving from `@spotify-confidence/openfeature-server-provider` ([repo](https://github.com/spotify/confidence-sdk-js/blob/main/packages/openfeature-server-provider)) to `@spotify-confidence/openfeature-server-provider-local` ([repo](https://github.com/spotify/confidence-resolver/tree/main/openfeature-provider/js)).
 
 ## What's changing?
@@ -10,7 +12,7 @@ This migration moves from an **"online" evaluation model** (network call per fla
 - **Higher throughput** for high-traffic applications
 - **Better resilience** (continues working with cached state if temporarily disconnected)
 
-The provider now uses client secret header authentication, simplifying the setup by requiring only the `flagClientSecret`.
+The provider now uses client secret header authentication. Setup requires the `flagClientSecret` and the credential's `encryptionKey` (64 hexadecimal characters, from [Confidence Admin](https://app.confidence.spotify.com/admin/clients)).
 
 ## Dependencies
 
@@ -43,8 +45,8 @@ const provider = createConfidenceServerProvider({
   flagClientSecret: 'your-client-secret', // this is the same client secret as before
   encryptionKey: process.env.CONFIDENCE_CLIENT_ENCRYPTION_KEY!,
   // initializeTimeout?: number
-  // flushInterval?: number
-  // fetch?: typeof fetch (Node <18 or custom transport)
+  // statePollInterval?: number
+  // fetch?: typeof fetch (custom transport)
 });
 ```
 
@@ -73,8 +75,8 @@ The old provider used `timeout` to control network request timeouts for each fla
 
 The new provider works differently:
 
-- Flag evaluations happen **locally in WebAssembly** (no network calls during evaluation)
-- The optional `initializeTimeout` parameter (default: 30 seconds) controls how long to wait for the initial resolver state fetch
+- Flag evaluations happen **locally in WebAssembly**, with no remote resolve call (flags that use the remote materialization store still read it over the network)
+- The optional `initializeTimeout` parameter (default: 60 seconds) controls how long to wait for the initial flag module
 - You typically don't need to configure timeouts anymore
 
 **Migration**: Remove the `timeout` parameter. If you need to control initialization wait time, use `initializeTimeout` instead.

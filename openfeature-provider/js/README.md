@@ -1,76 +1,60 @@
 # Confidence OpenFeature Local Provider for JavaScript
 
-> [!WARNING]
-> **`next` branch:** this provider is kept as API reference and does not build here. It is being
-> rewritten on state-to-wasm modules; until then, use the version on `main`.
+> [!NOTE]
+> This is the `next` version of the provider, built on compiled flag modules and released as
+> release candidates under the `next` npm tag. For the current release, see the provider on `main`.
+> Upgrading from 0.25 or earlier? See [Upgrading from 0.25](#upgrading-from-025).
 
-OpenFeature provider for the Spotify Confidence resolver (local mode, powered by WebAssembly). It periodically fetches resolver state, evaluates flags locally, and flushes evaluation logs to the Confidence backend.
+OpenFeature provider for [Confidence](https://confidence.spotify.com/) feature flags that evaluates
+flags locally for minimal latency.
 
 ## Features
 
-- Local flag evaluation via WASM (no per-eval network calls)
-- Automatic state refresh and batched flag log flushing
-- [Event tracking](#event-tracking) via the OpenFeature `track()` API
-- Pluggable `fetch` with retries, timeouts and routing
-- Optional logging using `debug`
-- **[React integration](./README-REACT.md)** for Next.js with Server Components
+- **Local resolution**: evaluates flags in a WebAssembly module compiled from your client's flags,
+  fetched from the Confidence CDN. No remote resolve call per evaluation (flags that use the
+  [remote materialization store](#remote-store) read it over the network).
+- **Automatic sync**: picks up a new flag module as flags change.
+- **Exposure logging** and resolve analytics, batched to the Confidence backend.
+- **[React integration](./README-REACT.md)** for Next.js App Router and Pages Router.
+
+Not yet supported in this version: event tracking (`track()` logs a warning once and does nothing).
 
 ## Requirements
 
-- Node.js 18+ (built-in `fetch`) or provide a compatible `fetch`
-- WebAssembly support (Node 18+/modern browsers)
-
----
+- Node.js 20+, or another runtime with `fetch`, Web Crypto (`crypto.subtle`) and WebAssembly
+  (Bun, Deno).
+- Server-side use only: the flag module contains all your client's flag rules.
 
 ## Installation
 
-```bash
-yarn add @spotify-confidence/openfeature-server-provider-local
+Release candidates are published under the `next` tag:
 
-# Optional: enable logs by installing the peer dependency
+```bash
+yarn add @spotify-confidence/openfeature-server-provider-local@next @openfeature/server-sdk
+
+# Optional: enable logs
 yarn add debug
 ```
 
-Notes:
-
-- `debug` is an optional peer. Install it if you want logs. Without it, logging is a no-op.
-- Types and bundling are ESM-first; Node is supported, and a browser build is provided for modern bundlers.
-
----
-
 ## Getting Your Credentials
 
-You'll need a **client secret** from Confidence to use this provider.
+You'll need a **client secret** from Confidence.
 
-**📖 See the [Integration Guide: Getting Your Credentials](../INTEGRATION_GUIDE.md#getting-your-credentials)** for step-by-step instructions on:
-
-- How to navigate the Confidence dashboard
-- Creating a Backend integration
-- Creating a test flag for verification
-- Best practices for credential storage
-
----
+**📖 See the [Integration Guide: Getting Your Credentials](../INTEGRATION_GUIDE.md#getting-your-credentials)**
+for step-by-step instructions.
 
 ## Encryption
 
-The provider fetches encrypted flag state and decrypts it when loading the resolver. Pass the encryption key for your client credential when creating the provider.
+The provider fetches its flag module encrypted and decrypts it before loading it, so the encryption
+key for your client credential is required. Each credential has a unique key, available alongside it
+in [Confidence Admin](https://app.confidence.spotify.com/admin/clients). It must be exactly 64
+hexadecimal characters; a missing or malformed key fails at construction, before any network
+activity, and the provider never falls back to plaintext. See the
+[Integration Guide](../INTEGRATION_GUIDE.md#encryption) for background.
 
-See the [Integration Guide](../INTEGRATION_GUIDE.md#encryption) for background and migration details.
+## Quick Start
 
-Pass the encryption key when creating the provider:
-
-```ts
-const provider = createConfidenceServerProvider({
-  flagClientSecret: process.env.CONFIDENCE_FLAG_CLIENT_SECRET!,
-  encryptionKey: process.env.CONFIDENCE_CLIENT_ENCRYPTION_KEY!,
-});
-```
-
-Each client credential has a unique encryption key, available alongside it in [Confidence Admin](https://app.confidence.spotify.com/admin/clients).
-
----
-
-## Quick start (Node)
+The first startup with a new client credential may take longer while its flag module is built.
 
 ```ts
 import { OpenFeature } from '@openfeature/server-sdk';
@@ -79,405 +63,195 @@ import { createConfidenceServerProvider } from '@spotify-confidence/openfeature-
 const provider = createConfidenceServerProvider({
   flagClientSecret: process.env.CONFIDENCE_FLAG_CLIENT_SECRET!,
   encryptionKey: process.env.CONFIDENCE_CLIENT_ENCRYPTION_KEY!,
-  // initializeTimeout?: number
-  // stateUpdateInterval?: number
-  // flushInterval?: number
-  // fetch?: typeof fetch (Node <18 or custom transport)
 });
 
-// Wait for the provider to be ready (fetches initial resolver state)
 await OpenFeature.setProviderAndWait(provider);
 
 const client = OpenFeature.getClient();
+const context = { targetingKey: 'user-123', country: 'US' };
 
-// Create evaluation context with user attributes for targeting
-const context = {
-  targetingKey: 'user-123',
-  country: 'US',
-  plan: 'premium',
-};
-
-// Evaluate a boolean flag
 const enabled = await client.getBooleanValue('test-flag.enabled', false, context);
-console.log('Flag value:', enabled);
 
-// Evaluate a nested value from an object flag using dot-path
-// e.g. flag key "experiments" with payload { groupA: { ratio: 0.5 } }
-const ratio = await client.getNumberValue('experiments.groupA.ratio', 0, context);
-
-// On shutdown, flush any pending logs
-await provider.onClose();
+// On shutdown: flushes buffered flag logs.
+await OpenFeature.close();
 ```
 
----
-
-## Evaluation Context
-
-The evaluation context contains information about the user/session being evaluated for targeting and A/B testing.
-
-### TypeScript/JavaScript Examples
-
-```typescript
-// Simple attributes
-const context = {
-  targetingKey: 'user-123',
-  country: 'US',
-  plan: 'premium',
-  age: 25,
-};
-```
-
----
-
-## Error Handling
-
-The provider uses a **default value fallback** pattern - when evaluation fails, it returns your specified default value instead of throwing an error.
-
-**📖 See the [Integration Guide: Error Handling](../INTEGRATION_GUIDE.md#error-handling)** for:
-
-- Common failure scenarios
-- Error codes and meanings
-- Production best practices
-- Monitoring recommendations
-
-### TypeScript/JavaScript Examples
-
-```typescript
-// The provider returns the default value on errors
-const enabled = await client.getBooleanValue('my-flag.enabled', false, context);
-// enabled will be 'false' if evaluation failed
-
-// For detailed error information, use getBooleanDetails()
-const details = await client.getBooleanDetails('my-flag.enabled', false, context);
-if (details.errorCode) {
-  console.error('Flag evaluation error:', details.errorMessage);
-  console.log('Reason:', details.reason);
-}
-```
-
----
+Flag keys are `<flag>.<path>`: the part before the first dot is the flag, the rest selects a field
+of its value. A key without a path evaluates the whole flag (use `getObjectValue`).
 
 ## Options
 
-- `flagClientSecret` (string, required): The flag client secret used during evaluation and authentication.
-- `encryptionKey` (string, required): Encryption key for decrypting the flag state. Found in the [Confidence Admin view](https://app.confidence.spotify.com/admin/clients).
-- `initializeTimeout` (number, optional): Total retry budget in ms for initial state loading. Defaults to 30_000. Initialization returns early on success. Transient failures exhaust this budget with a recoverable `PROVIDER_NOT_READY` error and `ERROR` status; background retries continue until valid state is available, then the provider emits `PROVIDER_READY`. Catch the initialization error if the application should start using flag defaults during an outage. HTTP 4xx (except 404/408/429), decryption/decoding failures, and rejected resolver state fail startup promptly with `PROVIDER_FATAL` and stop retries; correct the configuration and create a new provider.
-- `stateUpdateInterval` (number, optional): Interval in ms between state polling updates. Defaults to 30_000.
-- `flushInterval` (number, optional): Interval in ms for sending evaluation logs. Defaults to 10_000.
-- `fetch` (optional): Custom `fetch` implementation. Required for Node < 18; for Node 18+ you can omit.
+| Option | Default | Description |
+|---|---|---|
+| `flagClientSecret` | required | The client secret |
+| `encryptionKey` | required | The credential's encryption key, 64 hexadecimal characters |
+| `initializeTimeout` | 60 000 | Milliseconds `initialize` waits for the first flag module |
+| `statePollInterval` | 10 000 | Milliseconds between checks for a new flag module; at least 1 000 |
+| `exposureMode` | `'DEDUPLICATED'` | `'DEDUPLICATED'`, `'ALL'` or `'NONE'`; see [Exposure](#exposure) |
+| `materializationStore` | none | Your [store](#materialization-stores), or `'remote'` for the one Confidence hosts |
+| `fetch` | `globalThis.fetch` | Used for every request to Confidence |
 
-Network errors, timeouts, HTTP 408/429/5xx, and HTTP 404 are retried. A 404 may mean the client is still being provisioned, so background recovery has no provisioning deadline. Once state has been accepted, **all** refresh failures preserve the last accepted state, including authentication and invalid-payload errors. The provider stays `READY` and continues evaluating cached flags while retrying refreshes.
+Flag logs are flushed every 30 seconds, and when a buffer fills. The flush interval is fixed.
 
-The provider periodically:
+## Error Handling
 
-- Refreshes resolver state (configurable via `stateUpdateInterval`, default every 30s)
-- Flushes flag evaluation logs to the backend (configurable via `flushInterval`, default every 10s)
-
----
-
-## Apply-event deduplication
-
-Apply-event deduplication is **on by default**. The WASM resolver collapses
-byte-identical apply events for the same unit and variant within a 120-second
-TTL window (tracking up to 100,000 entries), so repeatedly resolving the same
-flag for the same targeting key produces one apply event instead of many.
-
-Upgrading without changing any code therefore reduces raw apply-event volume,
-substantially so for high-QPS traffic that resolves the same flag for the same
-unit. Distinct units are never collapsed, because the targeting key is part of
-the dedup key, so per-unit exposure counts are unaffected.
-
-To turn it off and log every apply:
+Evaluations never throw: on failure they return your default value with an OpenFeature error code
+(`PROVIDER_NOT_READY` before the first module is loaded, `PROVIDER_FATAL`, `FLAG_NOT_FOUND`,
+`TYPE_MISMATCH`, `GENERAL`).
 
 ```ts
-const provider = createConfidenceServerProvider({
-  flagClientSecret: 'your-client-secret',
-  encryptionKey: 'your-encryption-key',
-  enableApplyDedup: false,
-});
+const details = await client.getBooleanDetails('my-flag.enabled', false, context);
+if (details.errorCode) console.error(details.errorCode, details.errorMessage);
 ```
 
-## Exports and WASM Loading
+**📖 See the [Integration Guide: Error Handling](../INTEGRATION_GUIDE.md#error-handling)** for
+common failure scenarios.
 
-The package provides multiple exports for different environments:
+### Initialization at startup
 
-### Default export (recommended)
+`initialize()` waits up to `initializeTimeout` for the first flag module.
+
+- **Timeout** (the CDN is unreachable, or the credential's module is still building): throws with
+  `PROVIDER_NOT_READY` and the status is `ERROR`. The provider keeps checking in the background,
+  serves your defaults meanwhile, and emits `PROVIDER_READY` once the module is installed.
+- **Rejected** (HTTP 4xx other than 404/408/429, a module that fails to decrypt or validate): throws
+  with `PROVIDER_FATAL` and the status is `FATAL`. Fix the configuration and create a new provider.
+
+`setProviderAndWait` rethrows these, so the choice of failing fast or serving defaults is yours:
 
 ```ts
-import { createConfidenceServerProvider } from '@spotify-confidence/openfeature-server-provider-local';
+try {
+  await OpenFeature.setProviderAndWait(provider);
+} catch (e) {
+  console.warn('Confidence provider init failed; serving flag defaults', e);
+}
 ```
 
-The WASM is **inlined as a data URL** — this is the most portable option and should work across virtually all environments. The tradeoff is a larger bundle (~700kB), but this isn't a problem for the intended server-side usage.
+Once a module is installed, any refresh failure keeps the last working module.
 
-No configuration needed.
+## Serverless
 
-### `./node` — Traditional Node.js
+The provider flushes flag logs and checks for new modules on timers. On serverless platforms
+(Vercel, AWS Lambda, Netlify Functions) a function may be frozen between requests, so the timers
+don't run then: flag logs are delayed, and lost if the instance is shut down. Call
+`await OpenFeature.close()` where you can, for example in a shutdown hook.
 
-```ts
-import { createConfidenceServerProvider } from '@spotify-confidence/openfeature-server-provider-local/node';
-```
+## Exposure
 
-Uses `fs.readFile()` to load WASM from the installed package. Works well in a regular Node.js environment with node_modules.
+By default an exposure is logged for each evaluation, deduplicated: repeated identical exposures for
+the same unit and variant within a short window are logged once. `exposureMode: 'ALL'` logs every
+evaluation and `'NONE'` none (only for exceptional cases: experiment results and exposure counts
+depend on exposures).
 
-You can customize the WASM path if needed:
+To skip exposure for a single evaluation, set `_confidence_skip_apply: true` in the evaluation
+context; it is never sent to the module.
 
-```ts
-const provider = createConfidenceServerProvider({
-  flagClientSecret: '...',
-  encryptionKey: process.env.CONFIDENCE_CLIENT_ENCRYPTION_KEY!,
-  wasmPath: '/custom/path/to/confidence_resolver.wasm',
-});
-```
+### Resolve now, apply later
 
-### `./fetch` — Modern and standards compliant environments
-
-```ts
-import { createConfidenceServerProvider } from '@spotify-confidence/openfeature-server-provider-local/fetch';
-```
-
-Uses `fetch()` with `import.meta.url` to load WASM. Works in Deno, Bun, and browsers with bundlers that properly handle asset URLs (Vite, Rollup, etc.).
-
-You can customize the WASM URL if needed:
-
-```ts
-const provider = createConfidenceServerProvider({
-  flagClientSecret: '...',
-  encryptionKey: process.env.CONFIDENCE_CLIENT_ENCRYPTION_KEY!,
-  wasmUrl: '/assets/confidence_resolver.wasm',
-});
-```
-
-### `./react-server` and `./react-client` — React/Next.js Integration
-
-```ts
-// Server Component
-import { ConfidenceProvider, getFlag, getFlagDetails } from '@spotify-confidence/openfeature-server-provider-local/react-server';
-
-// Client Component
-import { useFlag, useFlagDetails } from '@spotify-confidence/openfeature-server-provider-local/react-client';
-```
-
-React hooks and components for Next.js App Router with Server Components. Flags are resolved on the server and provided to client components via React Context.
-
-**See [README-REACT.md](./README-REACT.md) for full documentation.**
-
-### A note on browser usage
-
-While browsers are mentioned in this doc, this package is intended for server-side use only. Two concerns for browser usage:
-
-- Size: The WASM+JS is currently ~270kb gzipped, too large for typical client bundles.
-- Security: In a browser, all flag rules and variants are exposed to users.
-
-That said, the package does work in browsers, and there may be specialized use cases where these tradeoffs are acceptable.
-
----
+`provider.resolve(context, flagNames)` resolves flags without logging exposure and returns a
+bundle with a resolve token. Log the exposure later, when the value is actually used, with
+`provider.applyFlag(resolveToken, flagName)`. The [React integration](./README-REACT.md) is built on
+this.
 
 ## Materialization Stores
 
-Materialization stores provide persistent storage for sticky variant assignments and custom targeting segments. This enables two key use cases:
+Flags with sticky assignments or materialized segments need a store:
 
-1. **Sticky Assignments**: Maintain consistent variant assignments across evaluations even when targeting attributes change. This enables pausing intake (stopping new users from entering an experiment) while keeping existing users in their assigned variants.
+1. **Sticky assignments** keep units in their variant even when targeting attributes change, so an
+   experiment's intake can be paused.
+2. **Materialized segments** are precomputed sets of units to target.
 
-2. **Custom Targeting via Materialized Segments**: Precomputed sets of identifiers from datasets that should be targeted. Instead of evaluating complex targeting rules at runtime, materializations allow efficient lookup of whether a unit (user, session, etc.) is included in a target segment.
+Without a store, such flags resolve with a `GENERAL` error and return your default.
 
-### Default Behavior
+### Remote store
 
-⚠️ Warning: If your flags rely on sticky assignments or materialized segments, the default SDK behaviour will prevent those rules from being applied and your evaluations will fall back to default values. For production workloads that need sticky behavior or segment lookups, implement and configure a real `MaterializationStore` (e.g., Redis, DynamoDB, or a key-value store) to avoid unexpected fallbacks and ensure consistent variant assignment.
-
-### Remote Materialization Store
-
-For quick setup without managing your own storage infrastructure, enable the built-in remote materialization store:
+The store Confidence hosts, with no infrastructure of your own. Each evaluation of such a flag then
+makes a network call (reads time out after 2 s, writes after 5 s).
 
 ```ts
 const provider = createConfidenceServerProvider({
   flagClientSecret: process.env.CONFIDENCE_FLAG_CLIENT_SECRET!,
   encryptionKey: process.env.CONFIDENCE_CLIENT_ENCRYPTION_KEY!,
-  materializationStore: 'CONFIDENCE_REMOTE_STORE',
+  materializationStore: 'remote',
 });
 ```
 
-**When to use**:
+### Your own store
 
-- You need sticky assignments or materialized segments but don't want to manage storage infrastructure
-- Quick prototyping or getting started
-- Lower-volume applications where network latency is acceptable
-
-**Trade-offs**:
-
-- Additional network calls during flag resolution (adds latency)
-- Lower performance compared to local storage implementations (Redis, DynamoDB, etc.)
-
-### Custom Implementations
-
-For improved latency and reduced network calls, implement the `MaterializationStore` interface to store materialization data in your infrastructure:
+For lower latency, implement `MaterializationStore` on your own storage (Redis, DynamoDB, ...):
 
 ```ts
-import { MaterializationStore } from '@spotify-confidence/openfeature-server-provider-local';
+import type { MaterializationStore } from '@spotify-confidence/openfeature-server-provider-local';
 
 class MyRedisStore implements MaterializationStore {
   async readMaterializations(readOps: MaterializationStore.ReadOp[]): Promise<MaterializationStore.ReadResult[]> {
-    // Load materialization data from Redis
+    // `variant` ops: the unit's stored variant for the rule, if any.
+    // `inclusion` ops: whether the unit is in the materialized segment.
+    // Omit a result to mean "no assignment" or "not included".
   }
 
   async writeMaterializations(writeOps: MaterializationStore.WriteOp[]): Promise<void> {
-    // Store materialization data to Redis
+    // Persist the variant assignments.
   }
 }
-
-const provider = createConfidenceServerProvider({
-  flagClientSecret: process.env.CONFIDENCE_FLAG_CLIENT_SECRET!,
-  encryptionKey: process.env.CONFIDENCE_CLIENT_ENCRYPTION_KEY!,
-  materializationStore: new MyRedisStore(),
-});
 ```
 
-For read-only stores (e.g., pre-populated materialized segments without sticky assignment writes), omit the `writeMaterializations` method.
+Writes don't delay the evaluation; a failed write is logged. If a read fails, it is logged and the
+flags that needed it return your default; nothing is written. For read-only stores, omit
+`writeMaterializations`.
 
-### When to Use Materialization Stores
+## Metrics
 
-Consider implementing a materialization store if:
+`provider.getPrometheusMetrics()` returns the flag module's metrics in the Prometheus text format,
+or an empty string before the first module is loaded. *Experimental.*
 
-- You need to support sticky variant assignments for experiments
-- You use materialized segments for custom targeting
-- You want to minimize network latency during flag resolution
-- You have high-volume flag evaluations
+## Logging
 
-If you don't use sticky assignments or materialized segments, the default behavior is sufficient.
-
----
-
-## Logging (optional)
-
-Logging uses the `debug` library if present; otherwise, all log calls are no-ops.
-
-Namespaces:
-
-- Core: `cnfd:*`
-- Fetch/middleware: `cnfd:fetch:*` (e.g. retries, auth renewals, request summaries)
-
-Log levels are hierarchical:
-
-- `cnfd:debug` enables debug, info, warn, and error
-- `cnfd:info` enables info, warn, and error
-- `cnfd:warn` enables warn and error
-- `cnfd:error` enables error only
-
-Enable logs:
-
-- Node:
+Logging uses the [`debug`](https://www.npmjs.com/package/debug) library if it is installed;
+otherwise logging is a no-op. Namespaces start with `cnfd`, and levels are hierarchical
+(`cnfd:*:warn` also enables `error`):
 
 ```bash
 DEBUG=cnfd:* node app.js
-# or narrower
-DEBUG=cnfd:info,cnfd:fetch:* node app.js
 ```
-
-- Browser (in DevTools console):
-
-```js
-localStorage.debug = 'cnfd:*';
-```
-
-Install `debug` if you haven’t:
-
-```bash
-yarn add debug
-```
-
----
 
 ## Testing
 
-- You can inject a custom `fetch` via the `fetch` option to stub network behavior in tests.
-- The provider batches logs; call `await provider.onClose()` in tests to flush them deterministically.
+Inject `fetch` to stub the network. Call `await provider.onClose()` to flush flag logs
+deterministically.
 
----
+## Upgrading from 0.25
 
-## Event Tracking
+This version runs a flag module compiled for your client instead of the bundled resolver. Code
+using the OpenFeature API keeps working; these options and exports changed:
 
-The provider supports the [OpenFeature tracking API](https://openfeature.dev/specification/sections/tracking) for sending custom events to the Confidence events backend. Event tracking is automatically enabled — no configuration needed.
+| 0.25 | Now |
+|---|---|
+| `stateUpdateInterval` (default 30 s) | `statePollInterval` (default 10 s) |
+| `flushInterval` | Removed: flushing is fixed at 30 s |
+| `enableApplyDedup: false` | `exposureMode: 'ALL'` |
+| `disableExposureCollection: true` | `exposureMode: 'NONE'` |
+| `materializationStore: 'CONFIDENCE_REMOTE_STORE'` | `materializationStore: 'remote'` |
+| `./node` and `./fetch` entry points | Removed: import from the package root everywhere |
+| `wasmPath`, `wasmUrl` | Removed: there is no resolver wasm in the package |
+| `track()` | Not supported yet: logs a warning once and does nothing |
+| `ProviderOptionsExt` (type) | `ProviderOptions` |
+| `provider.updateState()` | Removed, with no public replacement: the provider polls every `statePollInterval` |
+| `provider.flush()` | Removed, with no public replacement: flag logs flush every 30 s; `onClose()` flushes and shuts the provider down |
+| Node.js 18+ | Node.js 20+ |
 
-**📖 See the [Integration Guide: Event Tracking](../INTEGRATION_GUIDE.md#event-tracking)** for delivery guarantees, payload mapping rules, and cross-provider differences.
+Also:
 
-### Usage
-
-```typescript
-const client = OpenFeature.getClient();
-
-// Track a simple event
-client.track('checkout_completed', { targetingKey: 'user-123' });
-
-// Track with a numeric value
-client.track('purchase', { targetingKey: 'user-123' }, { value: 49.99 });
-
-// Track with custom data
-client.track('item_added', { targetingKey: 'user-123' }, {
-  value: 1,
-  sku: 'ABC-123',
-  category: 'electronics',
-});
-```
-
-Events are batched internally and flushed to the Confidence events service at the same interval as flag logs (configurable via `flushInterval`). On shutdown (`onClose()`), pending events are drained on a best-effort basis (up to 100 batches).
-
----
-
-## Advanced: Controlling Exposure Events
-
-By default, every flag evaluation records an exposure event (apply). Only disable this for exceptional cases where this provider must not collect exposures at all.
-
-For normal feature delivery and experiments, keep applies enabled. When exposure collection is disabled, Confidence does not receive assignment/exposure events for those evaluations. Experiment results, exposure counts, assignment diagnostics, and downstream reporting that depend on exposures can be incomplete or unavailable. Resolve analytics and telemetry are still sent, so this is not a general logging or privacy-off switch.
-
-To disable exposure collection for **all** OpenFeature evaluations through this provider, set `disableExposureCollection`:
-
-```typescript
-const provider = createConfidenceServerProvider({
-  flagClientSecret: 'your-client-secret',
-  encryptionKey: process.env.CONFIDENCE_CLIENT_ENCRYPTION_KEY!,
-  disableExposureCollection: true,
-});
-```
-
-To skip exposure collection for a single evaluation, pass `_confidence_skip_apply: true` in the evaluation context:
-
-```typescript
-const value = await client.getBooleanValue('my-flag.enabled', false, {
-  targetingKey: 'user-123',
-  _confidence_skip_apply: true,
-});
-```
-
-The key is automatically stripped from the context before it reaches the resolver.
-
-| Mechanism | Scope | Assignment/exposure events | Resolve logs and telemetry |
-| --- | --- | --- | --- |
-| `disableExposureCollection` provider option | All OpenFeature evaluations through this provider | Never queued; no deferred apply token is returned | Still sent |
-| `_confidence_skip_apply` context key | One evaluation | No immediate exposure event for that evaluation | Still sent |
-
-This is an advanced feature intended for exceptional cases. If you're considering using it, reach out to the Confidence team to discuss the best approach for your setup.
-
----
+- The first startup with a new client credential may take longer while its flag module is built.
+- Evaluations return OpenFeature's standard reasons: `TARGETING_MATCH` (was `MATCH`), `DEFAULT`
+  (was `NO_SEGMENT_MATCH`), `DISABLED` (was `FLAG_ARCHIVED`). Bundles from `resolve()`, used by the
+  React integration, keep the old reasons.
+- Evaluation, including type checks, runs in the flag module, as in the other providers. A
+  fractional number default (`0.5`) for an integer field is now a `TYPE_MISMATCH`; use an integral
+  default (`0`), which matches integer and double fields.
+- `applyFlag` no longer throws: a failure (the provider isn't ready, a malformed token) is logged.
+- The bundle is much smaller: about 120 kB (24 kB gzipped) instead of about 700 kB.
 
 ## License
 
-See the root `LICENSE`.
-
-## Formatting
-
-Code is formatted using prettier, you can format all files by running
-
-```sh
-yarn format
-```
-
-### Migrating to mandatory encryption
-
-`encryptionKey` is now required when constructing the provider. Supply exactly 64
-hexadecimal characters. Missing, empty, or malformed keys fail before network
-activity. The provider only fetches encrypted state and never falls back to plaintext.
-
-Open [Confidence Admin → Clients](https://app.confidence.spotify.com/admin/clients),
-select your client, and locate the credential used by the provider. Each credential
-has its own unique encryption key, available alongside it. Use the key paired with
-your configured client secret. Configure and verify encryption on your existing
-SDK before upgrading.
+See the root `LICENSE` file.
