@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.26.0-rc1](https://github.com/spotify/confidence-resolver/compare/openfeature-provider-js-v0.26.0-rc0...openfeature-provider-js-v0.26.0-rc1) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **js:** the JS provider on state-to-wasm flag modules ([#742](https://github.com/spotify/confidence-resolver/issues/742))
+* release candidates of rewritten providers from next
+* remove the rust-guest resolver stack
+
+### Features
+
+* **js:** the JS provider on state-to-wasm flag modules ([#742](https://github.com/spotify/confidence-resolver/issues/742)) ([650c57f](https://github.com/spotify/confidence-resolver/commit/650c57ff2aaeaee6259b9be4fd30e5773215443f))
+
+
+### Miscellaneous Chores
+
+* remove the rust-guest resolver stack ([6531285](https://github.com/spotify/confidence-resolver/commit/6531285dcce874b498204cc69480def308f871d1))
+
+
+### Continuous Integration
+
+* release candidates of rewritten providers from next ([ea2f3f3](https://github.com/spotify/confidence-resolver/commit/ea2f3f3dc224170b1f7f9a3199d72fa0947b38a1))
+
 ## [0.25.0](https://github.com/spotify/confidence-resolver/compare/openfeature-provider-js-v0.24.2...openfeature-provider-js-v0.25.0) (2026-11-09)
 
 
