@@ -53,6 +53,8 @@ provider never falls back to plaintext. See the
 The first startup with a new client credential may take longer while its flag module is built.
 
 ```python
+import logging
+
 from openfeature import api
 from openfeature.evaluation_context import EvaluationContext
 
@@ -62,7 +64,10 @@ provider = ConfidenceProvider(
     client_secret="your-client-secret",
     encryption_key="your-encryption-key",  # 64 hexadecimal characters
 )
-api.set_provider(provider)  # or set_provider_and_wait(provider), see below
+try:
+    api.set_provider_and_wait(provider)  # waits for the first flag module; see below
+except Exception:
+    logging.exception("Confidence provider init failed; serving flag defaults")
 
 client = api.get_client()
 ctx = EvaluationContext(targeting_key="user-123", attributes={"country": "US"})
@@ -109,7 +114,9 @@ evaluation method is a `TYPE_MISMATCH`.
 
 ### Initialization at startup
 
-`initialize()` waits up to `initialization_timeout` for the first flag module.
+`initialize()` waits up to `initialization_timeout` for the first flag module; register with
+`set_provider_and_wait`, so failures surface at the call site instead of as a `PROVIDER_ERROR`
+event.
 
 - **Timeout** (the CDN is unreachable, or the credential's module is still building): raises
   `GeneralError`. The provider keeps retrying in the background, serves your defaults meanwhile,
@@ -117,7 +124,8 @@ evaluation method is a `TYPE_MISMATCH`.
 - **Credential rejected** (other HTTP 4xx, a module that fails to decrypt or validate): raises
   `ProviderFatalError`. Fix the configuration and register a new provider.
 
-`set_provider_and_wait` rethrows these, so the choice of failing fast or serving defaults is yours:
+`set_provider_and_wait` rethrows both, so the choice of failing fast or serving defaults is
+yours: let the error propagate to fail fast, or catch it to keep booting on defaults.
 
 ```python
 try:
@@ -125,6 +133,16 @@ try:
 except Exception:
     logger.exception("Confidence provider init failed; serving flag defaults")
 ```
+
+In async startup code (an ASGI lifespan, for example), keep the wait off the event loop:
+
+```python
+await asyncio.to_thread(api.set_provider_and_wait, provider)
+```
+
+Plain `set_provider(provider)` never blocks — on OpenFeature SDK 0.10.0+ it initializes on a
+background thread — but failures surface only as a `PROVIDER_ERROR` event, and evaluations serve
+defaults until `PROVIDER_READY` fires.
 
 Once a module is installed, any refresh failure keeps the last working module.
 
