@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0-rc3](https://github.com/spotify/confidence-resolver/compare/openfeature-provider-python-v0.16.0-rc2...openfeature-provider-python-v0.16.0-rc3) (2026-12-10)
+
+
+### Documentation
+
+* **python:** recommend set_provider_and_wait for registration ([#745](https://github.com/spotify/confidence-resolver/issues/745)) ([c2e5e35](https://github.com/spotify/confidence-resolver/commit/c2e5e3551dc813db0639dd2ab99698a6438f9e9d))
+
 ## [0.16.0-rc2](https://github.com/spotify/confidence-resolver/compare/openfeature-provider-python-v0.16.0-rc1...openfeature-provider-python-v0.16.0-rc2) (2026-12-04)
 
 
