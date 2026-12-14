@@ -76,7 +76,9 @@ class LogShipperTest {
     assertThat(shipper.failed()).isZero();
   }
 
-  /** A non-retryable rejection from the primary is still a primary failure: the fallback is tried. */
+  /**
+   * A non-retryable rejection from the primary is still a primary failure: the fallback is tried.
+   */
   @Test
   void nonRetryablePrimaryStillFallsBack() {
     FakeIngest primary = new FakeIngest(400);

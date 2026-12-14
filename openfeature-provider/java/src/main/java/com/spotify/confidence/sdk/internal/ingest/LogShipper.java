@@ -1,5 +1,7 @@
 package com.spotify.confidence.sdk.internal.ingest;
 
+import com.google.protobuf.ByteString;
+import com.spotify.confidence.flags.resolver.v1.IngestFlagLogsRequest;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -12,9 +14,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
-
-import com.google.protobuf.ByteString;
-import com.spotify.confidence.flags.resolver.v1.IngestFlagLogsRequest;
 
 /**
  * Sends batches from a bounded queue on a background thread. Batches the queue can't hold are
@@ -160,7 +159,10 @@ public final class LogShipper {
     }
   }
 
-  /** Retries retryable failures (429, 5xx, network) up to {@link #MAX_ATTEMPTS} times per destination. */
+  /**
+   * Retries retryable failures (429, 5xx, network) up to {@link #MAX_ATTEMPTS} times per
+   * destination.
+   */
   private Throwable send(Batch batch) {
     Throwable error = deliver(url, "Bearer " + batch.token(), batch.body());
     if (error == null || fallback == null) {
@@ -174,13 +176,17 @@ public final class LogShipper {
             .setBatch(ByteString.copyFrom(batch.body()))
             .build()
             .toByteArray();
-    Throwable fallbackError = deliver(fallback.url(), "ClientSecret " + fallback.clientSecret(), wrapped);
+    Throwable fallbackError =
+        deliver(fallback.url(), "ClientSecret " + fallback.clientSecret(), wrapped);
     if (fallbackError == null) {
       return null;
     }
     return new RuntimeException(
-        "flag logs: primary and fallback both failed (" + error.getMessage() + "; "
-            + fallbackError.getMessage() + ")",
+        "flag logs: primary and fallback both failed ("
+            + error.getMessage()
+            + "; "
+            + fallbackError.getMessage()
+            + ")",
         fallbackError);
   }
 

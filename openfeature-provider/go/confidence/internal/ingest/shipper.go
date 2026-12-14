@@ -72,8 +72,8 @@ type Config struct {
 	// AccountID and ClientSecret enable the Cloudflare ingestor fallback: a batch the
 	// primary endpoint gives up on is re-wrapped with the account id and retried there.
 	// Empty AccountID disables the fallback.
-	AccountID        string
-	ClientSecret     string
+	AccountID       string
+	ClientSecret    string
 	FallbackBaseURL string // test override; empty uses DefaultFallbackBaseURL
 }
 
