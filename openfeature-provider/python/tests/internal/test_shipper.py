@@ -153,6 +153,28 @@ def test_enqueue_after_close_is_dropped():
     assert s.dropped == 1
 
 
+def test_abandoned_delivery_skips_fallback_and_queued_batches():
+    release, entered = threading.Event(), threading.Event()
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(str(req.url))
+        entered.set()
+        release.wait(5)
+        return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        s = Shipper(client, url=INGEST_URL, account_id="acc-1", client_secret="test")
+        s.enqueue(b"1", "t")
+        assert entered.wait(5)
+        s.enqueue(b"2", "t")
+        assert not s.close(0)
+        release.set()
+        assert s.close(5)
+        assert calls == [INGEST_URL]
+        assert s.failed == 2
+
+
 def test_close_honours_deadline():
     release, entered = threading.Event(), threading.Event()
     s = Shipper(blocking_client(release, entered), url=INGEST_URL)

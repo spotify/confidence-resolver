@@ -147,7 +147,7 @@ export class Shipper {
         last = new Error(`flag-log delivery: HTTP ${response.status}`);
         if (!retryable(response.status)) break;
       } catch (error) {
-        last = error; // network error or timeout: retryable
+        last = error ?? new Error('flag-log delivery: fetch rejected without a reason');
       }
     }
     return last;

@@ -104,7 +104,7 @@ class Shipper:
             self._deliver(body, f"Bearer {token}", self._url)
             return
         except Exception as primary_error:
-            if self._fallback is None:
+            if self._fallback is None or self._abandoned.is_set():
                 raise
             primary_message = str(primary_error)
         # The primary gave up after its retries: re-wrap the batch for the Cloudflare ingestor
@@ -125,7 +125,8 @@ class Shipper:
     def _deliver(self, body: bytes, auth: str, url: str) -> None:
         last: Exception
         for attempt in range(MAX_ATTEMPTS):
-            if attempt and self._abandoned.wait(self._backoff * (1 << (attempt - 1))):
+            delay = self._backoff * (1 << (attempt - 1)) if attempt else 0
+            if self._abandoned.wait(delay):
                 raise RuntimeError("flag logs: shutdown before delivery")
             try:
                 self._post(body, auth, url)

@@ -92,6 +92,25 @@ describe('Shipper', () => {
       return { shipper, primaryCalls, fallbackCalls, failures, sleeps };
     }
 
+    it('tries both destinations and reports failure when fetch rejects without a reason', async () => {
+      const calls: string[] = [];
+      const failures: unknown[] = [];
+      const shipper = new Shipper({
+        accountId: 'acc-1',
+        clientSecret: 'test',
+        maxAttempts: 1,
+        reportFailure: error => failures.push(error),
+        fetch: input => {
+          calls.push(String(input));
+          return Promise.reject();
+        },
+      });
+      await shipper.send(new Uint8Array([1]), 'tok');
+      expect(calls).toEqual([DEFAULT_INGEST_URL, DEFAULT_FALLBACK_INGEST_URL]);
+      expect(failures).toHaveLength(1);
+      expect(shipper.failedBatches()).toBe(1);
+    });
+
     it('retries the fallback after the primary exhausts its retries', async () => {
       const { shipper, primaryCalls, fallbackCalls, failures } = newTwoDestShipper(
         [new Response(null, { status: 503 }), new Response(null, { status: 503 }), new Response(null, { status: 503 })],
