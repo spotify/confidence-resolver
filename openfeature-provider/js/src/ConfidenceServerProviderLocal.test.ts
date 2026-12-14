@@ -669,7 +669,10 @@ describe('network error modes', () => {
   });
 
   it('treats DNS/connect/TLS failures as throws and retries appropriately', async () => {
+    // Transport errors throw when the LAST destination fails with one; the fixed policy puts
+    // the Cloudflare ingestor last, so both destinations must fail for flush() to reject.
     net.resolver.flagLogs.status = 'No network';
+    net.cloudflare.ingest.status = 'No network';
     await advanceTimersUntil(expect(provider.flush()).rejects.toThrow());
     expect(net.resolver.flagLogs.calls).toBeGreaterThan(1);
   });

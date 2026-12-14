@@ -125,60 +125,39 @@ public class GrpcWasmFlagLogger implements WasmFlagLogger {
   }
 
   /**
-   * Sends the log request using the configured destinations with failover. The first destination is
-   * primary; the second (if present) is used as fallback on error. If no destinations are
-   * configured, defaults to the gRPC Edge path.
+   * Sends the log request with a fixed delivery policy: Spotify Edge first, then the Cloudflare
+   * ingestor as fallback on any failure. The CDN-advertised destinations do not change this order.
    */
   private void sendWithFailover(WriteFlagLogsRequest request) {
-    final List<LogDestination> destinations = logDestinations.get();
-
-    // Default to Edge when no destinations configured
-    if (destinations.isEmpty()) {
-      try {
-        sendToEdge(request);
-        telemetryFlushSucceeded.incrementAndGet();
-      } catch (Exception e) {
-        failures.incrementAndGet();
-        telemetryFlushFailed.incrementAndGet();
-        restoreDrainedCounters(request);
-        logger.debug("Edge flag log delivery failed", e);
-      }
-      return;
-    }
-
-    final LogDestination primary = destinations.get(0);
     try {
-      sendToDestination(primary, request);
+      sendToEdge(request);
       telemetryFlushSucceeded.incrementAndGet();
       logger.debug(
           "Successfully sent flag log via {} with {} assigned, {} client_resolve_info, {} flag_resolve_info",
-          primary,
+          LogDestination.LOG_DESTINATION_SPOTIFY_EDGE,
           request.getFlagAssignedCount(),
           request.getClientResolveInfoCount(),
           request.getFlagResolveInfoCount());
     } catch (Exception primaryEx) {
-      if (destinations.size() > 1) {
-        final LogDestination fallback = destinations.get(1);
-        logger.warn("Primary destination {} failed, trying fallback {}", primary, fallback);
-        try {
-          sendToDestination(fallback, request);
-          telemetryFlushSucceeded.incrementAndGet();
-          logger.debug(
-              "Successfully sent flag log via fallback {} with {} assigned, {} client_resolve_info, {} flag_resolve_info",
-              fallback,
-              request.getFlagAssignedCount(),
-              request.getClientResolveInfoCount(),
-              request.getFlagResolveInfoCount());
-        } catch (Exception fallbackEx) {
-          failures.incrementAndGet();
-          telemetryFlushFailed.incrementAndGet();
-          restoreDrainedCounters(request);
-          logger.warn("Fallback destination {} also failed", fallback, fallbackEx);
-        }
-      } else {
+      logger.warn(
+          "Primary destination {} failed, trying fallback {}",
+          LogDestination.LOG_DESTINATION_SPOTIFY_EDGE,
+          LogDestination.LOG_DESTINATION_CLOUDFLARE);
+      try {
+        sendToCloudflare(request);
+        telemetryFlushSucceeded.incrementAndGet();
+        logger.debug(
+            "Successfully sent flag log via fallback {} with {} assigned, {} client_resolve_info, {} flag_resolve_info",
+            LogDestination.LOG_DESTINATION_CLOUDFLARE,
+            request.getFlagAssignedCount(),
+            request.getClientResolveInfoCount(),
+            request.getFlagResolveInfoCount());
+      } catch (Exception fallbackEx) {
         failures.incrementAndGet();
         telemetryFlushFailed.incrementAndGet();
         restoreDrainedCounters(request);
+        logger.warn(
+            "Fallback destination {} also failed", LogDestination.LOG_DESTINATION_CLOUDFLARE, fallbackEx);
       }
     }
   }
@@ -197,28 +176,52 @@ public class GrpcWasmFlagLogger implements WasmFlagLogger {
     }
   }
 
-  private void sendToDestination(LogDestination destination, WriteFlagLogsRequest request) {
-    switch (destination) {
-      case LOG_DESTINATION_CLOUDFLARE:
-        sendToCloudflare(request);
-        break;
-      case LOG_DESTINATION_SPOTIFY_EDGE:
-      case LOG_DESTINATION_UNSPECIFIED:
-      default:
-        sendToEdge(request);
-        break;
-    }
-  }
-
   private void sendToEdge(WriteFlagLogsRequest request) {
     stub.clientWriteFlagLogs(request);
   }
 
+  private static final int INGEST_MAX_ATTEMPTS = 3;
+  private static final long INGEST_BASE_BACKOFF_MILLIS = 200;
+
+  /** Marks an ingest failure a retry might fix: transport problems and 429/5xx answers. */
+  private static final class RetryableIngestException extends RuntimeException {
+    RetryableIngestException(String message) {
+      super(message);
+    }
+
+    RetryableIngestException(String message, Throwable cause) {
+      super(message, cause);
+    }
+  }
+
+  /** Sends to the Cloudflare ingestor, retrying transient failures like the gRPC edge path. */
   private void sendToCloudflare(WriteFlagLogsRequest request) {
     final IngestFlagLogsRequest ingestRequest =
         IngestFlagLogsRequest.newBuilder().setAccountId(accountId.get()).setBatch(request).build();
     final byte[] body = ingestRequest.toByteArray();
 
+    RuntimeException last = null;
+    for (int attempt = 0; attempt < INGEST_MAX_ATTEMPTS; attempt++) {
+      if (attempt > 0) {
+        try {
+          Thread.sleep(INGEST_BASE_BACKOFF_MILLIS << (attempt - 1));
+        } catch (InterruptedException e) {
+          Thread.currentThread().interrupt();
+          throw new RuntimeException("Interrupted while retrying the Cloudflare ingest", e);
+        }
+      }
+      try {
+        postToCloudflare(body);
+        return;
+      } catch (RetryableIngestException e) {
+        last = e;
+      }
+    }
+    throw last;
+  }
+
+  /** One ingest attempt; a retryable flag is carried by the exception's subtype. */
+  private void postToCloudflare(byte[] body) {
     try {
       final HttpURLConnection conn = httpClientFactory.create(CLOUDFLARE_INGEST_URL);
       conn.setRequestMethod("POST");
@@ -232,13 +235,19 @@ public class GrpcWasmFlagLogger implements WasmFlagLogger {
       }
 
       final int responseCode = conn.getResponseCode();
+      if (responseCode == 429 || responseCode >= 500) {
+        throw new RetryableIngestException("Cloudflare ingest returned HTTP " + responseCode);
+      }
       if (responseCode < 200 || responseCode >= 300) {
         throw new RuntimeException("Cloudflare ingest returned HTTP " + responseCode);
       }
+    } catch (RetryableIngestException e) {
+      throw e;
     } catch (RuntimeException e) {
       throw e;
     } catch (Exception e) {
-      throw new RuntimeException("Failed to send flag logs to Cloudflare", e);
+      // Transport problems (DNS, connect, TLS) may succeed on a retry.
+      throw new RetryableIngestException("Failed to send flag logs to Cloudflare", e);
     }
   }
 

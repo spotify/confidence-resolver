@@ -17,7 +17,7 @@ use confidence_resolver::proto::confidence::flags::resolver::v1::{
 };
 use confidence_resolver::resolve_logger::ResolveLogger;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::host::{NativeHost, LAST_FLUSHED, TELEMETRY};
 use crate::state::LogDestination;
 
@@ -94,7 +94,6 @@ pub struct LogSender {
     client: ClientWithMiddleware,
     client_secret: String,
     account_id: Arc<RwLock<Option<String>>>,
-    destinations: Arc<RwLock<Vec<LogDestination>>>,
 }
 
 impl LogSender {
@@ -102,55 +101,44 @@ impl LogSender {
         client: ClientWithMiddleware,
         client_secret: String,
         account_id: Arc<RwLock<Option<String>>>,
-        destinations: Arc<RwLock<Vec<LogDestination>>>,
     ) -> Self {
         Self {
             client,
             client_secret,
             account_id,
-            destinations,
         }
     }
 
+    /// Sends to Spotify Edge first, then — when the primary gave up — to the Cloudflare
+    /// ingestor, each with per-destination retries. The delivery order is fixed regardless of
+    /// what the CDN state says. Returns `Err` only when every destination failed, so callers
+    /// can count the flush as failed and re-report its counters on the next one.
     pub async fn send(&self, logs: &[u8]) -> Result<()> {
         if logs.is_empty() {
             return Ok(());
         }
 
-        let destinations = {
-            let d = self.destinations.read().await.clone();
-            if d.is_empty() {
-                vec![LogDestination::Edge]
-            } else {
-                d
-            }
-        };
+        const DESTINATIONS: [LogDestination; 2] =
+            [LogDestination::Edge, LogDestination::Cloudflare];
         let account_id = self.account_id.read().await.clone();
 
-        let (primary, fallback) = if destinations.len() >= 2 {
-            (destinations[0], Some(destinations[1]))
-        } else {
-            (destinations[0], None)
-        };
-
-        let result = self
-            .send_to_destination(primary, logs, account_id.as_deref())
-            .await;
-
-        if let Some(fb) = fallback {
-            if result.is_err() {
+        for (i, &dest) in DESTINATIONS.iter().enumerate() {
+            let result = self.send_to_destination(dest, logs, account_id.as_deref()).await;
+            if result.is_ok() {
+                return Ok(());
+            }
+            if i == 0 {
                 tracing::warn!(
-                    "primary flag log destination {:?} failed, trying fallback {:?}",
-                    primary,
-                    fb
+                    "primary flag log destination {dest:?} failed, trying fallback {:?}",
+                    DESTINATIONS[1]
                 );
-                let _ = self
-                    .send_to_destination(fb, logs, account_id.as_deref())
-                    .await;
+            } else {
+                tracing::warn!("fallback flag log destination {dest:?} also failed");
             }
         }
-
-        Ok(())
+        Err(Error::Http(
+            "flag log delivery failed on all destinations".to_string(),
+        ))
     }
 
     async fn send_to_destination(
@@ -306,11 +294,10 @@ impl LogManager {
         client_secret: String,
         sdk: Sdk,
         account_id: Arc<RwLock<Option<String>>>,
-        destinations: Arc<RwLock<Vec<LogDestination>>>,
         init_labels: BTreeMap<String, String>,
     ) -> Self {
         Self {
-            sender: LogSender::new(client, client_secret, account_id, destinations),
+            sender: LogSender::new(client, client_secret, account_id),
             sdk,
             init_labels,
             init_state: InitTelemetryState::new(),
@@ -390,7 +377,6 @@ mod tests {
             client,
             client_secret: "test-secret".to_string(),
             account_id: Arc::new(RwLock::new(None)),
-            destinations: Arc::new(RwLock::new(vec![LogDestination::Edge])),
         }
     }
 

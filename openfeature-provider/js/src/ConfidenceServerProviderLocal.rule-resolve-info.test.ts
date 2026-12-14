@@ -194,20 +194,22 @@ describe('rule resolve info upload round trip', () => {
         }
         if (url.hostname === 'resolver.confidence.dev') {
           edgeCalls++;
-          return new Response(null, { status: 200 });
+          // A non-retryable rejection from the primary still hands the batch to Cloudflare.
+          return new Response(null, { status: 400 });
         }
         return new Response(null, { status: 404 });
       },
     });
 
-    // The CDN state routes flag logs to the Cloudflare ingest destination.
+    // The delivery policy is edge-first: the failing primary hands the batch to the
+    // Cloudflare ingest fallback.
     await provider.initialize();
 
     resolver.queueReport(3, 2);
     await provider.flush();
 
+    expect(edgeCalls).toBe(1);
     expect(ingestBodies).toHaveLength(1);
-    expect(edgeCalls).toBe(0);
 
     // The Cloudflare path adds a second decode→encode hop: the batch is
     // decoded and re-wrapped into IngestFlagLogsRequest before upload.

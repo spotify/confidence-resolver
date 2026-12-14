@@ -126,7 +126,6 @@ func NewProvider(ctx context.Context, config ProviderConfig) (*LocalResolverProv
 	flagLogger := fl.NewMultiDestinationFlagLogger(
 		flagLoggerService,
 		config.ClientSecret,
-		stateProvider.GetLogDestinations,
 		stateProvider.GetAccountID,
 		logger,
 	)

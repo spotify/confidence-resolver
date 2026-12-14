@@ -158,20 +158,34 @@ class CdnServerMock extends ServerMock {
   }
 }
 
+class CloudflareServerMock extends ServerMock {
+  readonly ingest: EndpointMock;
+
+  constructor() {
+    const ingest = new EndpointMock();
+    super({ '/v1/flagLogs:ingest': ingest });
+    this.ingest = ingest;
+  }
+}
+
 export class NetworkMock extends RequestDispatcher<ServerMock> {
   readonly resolver: ResolverServerMock;
   readonly cdn: CdnServerMock;
+  readonly cloudflare: CloudflareServerMock;
 
   constructor() {
     const resolver = new ResolverServerMock();
     const cdn = new CdnServerMock();
+    const cloudflare = new CloudflareServerMock();
 
     super(req => new URL(req.url).hostname, {
       'resolver.confidence.dev': resolver,
       'confidence-resolver-state-cdn.spotifycdn.com': cdn,
+      'epx-flags-logs.experimentation-platform.workers.dev': cloudflare,
     });
     this.resolver = resolver;
     this.cdn = cdn;
+    this.cloudflare = cloudflare;
   }
 
   readonly fetch: typeof fetch = (input, init) => this.handle(new Request(input, init));
