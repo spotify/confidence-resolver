@@ -64,6 +64,67 @@ export interface ClientEvaluationDetails<T extends FlagValue> extends Evaluation
   expose: () => void;
 }
 
+const DEFAULT_APPLY_PATH = '/api/confidence/apply';
+
+export interface ConfidenceBundleProviderProps {
+  /**
+   * The bundle resolved on the server with `resolveConfidence` (or `withConfidence` in the Next
+   * Pages Router), passed down from your loader or page props. Without one, hooks return defaults.
+   */
+  bundle?: FlagBundle;
+  /** Where `handleApplyRequest` (or Next's `applyHandler`) is mounted. */
+  apiPath?: string;
+  children: React.ReactNode;
+}
+
+/**
+ * Serves `useFlag` / `useFlagDetails` from a bundle resolved on the server, and logs exposure by
+ * POSTing the bundle's sealed token to your apply endpoint. Works with any framework that renders
+ * React on the server: React Router, TanStack Start, the Next.js Pages Router, ...
+ */
+export function ConfidenceBundleProvider({
+  bundle,
+  apiPath = DEFAULT_APPLY_PATH,
+  children,
+}: ConfidenceBundleProviderProps): React.ReactElement {
+  const resolveToken = bundle?.resolveToken;
+
+  const apply = useCallback(
+    async (flagName: string) => {
+      if (!resolveToken) return;
+      try {
+        const res = await fetch(apiPath, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ resolveToken, flagName }),
+          keepalive: true,
+        });
+        // Not devWarn: bundlers replace process.env.NODE_ENV, but `process` itself is undefined in Vite browsers.
+        if (!res.ok && process.env.NODE_ENV !== 'production') {
+          // eslint-disable-next-line no-console
+          console.warn(
+            `[Confidence] apply failed: ${res.status} ${res.statusText}. ` +
+              `Mount handleApplyRequest (or applyHandler in Next.js) at ${apiPath} and ensure a ConfidenceServerProviderLocal is registered.`,
+          );
+        }
+      } catch (err) {
+        if (process.env.NODE_ENV !== 'production') {
+          // eslint-disable-next-line no-console
+          console.warn('[Confidence] apply request failed:', err);
+        }
+      }
+    },
+    [resolveToken, apiPath],
+  );
+
+  if (!bundle) return <>{children}</>;
+  return (
+    <ConfidenceClientProvider bundle={bundle} apply={apply}>
+      {children}
+    </ConfidenceClientProvider>
+  );
+}
+
 /**
  * React hook for accessing Confidence feature flag values.
  *
@@ -143,12 +204,16 @@ export function useFlagDetails<T extends FlagValue>(
   if (!ctx && !warnedFlags.has(flagKey)) {
     warnedFlags.add(flagKey);
     devWarn(
-      `[Confidence] useFlagDetails("${flagKey}") called without a parent ConfidenceProvider. Returning default value.`,
+      `[Confidence] useFlagDetails("${flagKey}") called without a parent ConfidenceBundleProvider (or ConfidenceProvider in the App Router). Returning default value.`,
     );
   }
 
   const bundle =
-    ctx?.bundle ?? FlagBundle.error(ErrorCode.GENERAL, 'useFlagDetails called without a parent ConfidenceProvider');
+    ctx?.bundle ??
+    FlagBundle.error(
+      ErrorCode.GENERAL,
+      'useFlagDetails called without a parent ConfidenceBundleProvider or ConfidenceProvider',
+    );
   // Parse dot notation: first part is flag name, rest is path within value
   const [baseFlagName] = flagKey.split('.', 1);
 

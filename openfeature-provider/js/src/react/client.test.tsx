@@ -4,7 +4,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import React from 'react';
-import { useFlag, useFlagDetails, ConfidenceClientProvider } from './client';
+import { useFlag, useFlagDetails, ConfidenceClientProvider, ConfidenceBundleProvider } from './client';
 import FlagBundleType, * as FlagBundle from '../flag-bundle';
 import { ErrorCode } from '../types';
 
@@ -42,7 +42,7 @@ describe('useFlag', () => {
       expect(result.current).toBe('default');
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringContaining(
-          '[Confidence] useFlagDetails("no-provider-flag") called without a parent ConfidenceProvider',
+          '[Confidence] useFlagDetails("no-provider-flag") called without a parent ConfidenceBundleProvider',
         ),
       );
 
@@ -79,7 +79,9 @@ describe('useFlag', () => {
       expect(result.current.value).toBe('default');
       expect(result.current.reason).toBe('ERROR');
       expect(result.current.errorCode).toBe(ErrorCode.GENERAL);
-      expect(result.current.errorMessage).toBe('useFlagDetails called without a parent ConfidenceProvider');
+      expect(result.current.errorMessage).toBe(
+        'useFlagDetails called without a parent ConfidenceBundleProvider or ConfidenceProvider',
+      );
 
       warnSpy.mockRestore();
     });
@@ -578,5 +580,59 @@ describe('ConfidenceClientProvider', () => {
     });
 
     expect(result.current).toBe('provided');
+  });
+});
+
+describe('ConfidenceBundleProvider', () => {
+  const flags: FlagBundle['flags'] = {
+    'my-flag': { value: { enabled: true }, reason: 'MATCH', variant: 'on', shouldApply: true },
+  };
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  const render = (bundle: FlagBundle | undefined, apiPath?: string) =>
+    renderHook(() => useFlag('my-flag.enabled', false), {
+      wrapper: ({ children }) => (
+        <ConfidenceBundleProvider bundle={bundle} apiPath={apiPath}>
+          {children}
+        </ConfidenceBundleProvider>
+      ),
+    });
+
+  it('serves flags from the bundle and POSTs the sealed token to the default apply path', async () => {
+    const { result } = render({ ...createTestBundle(flags), resolveToken: 'sealed' });
+
+    expect(result.current).toBe(true);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('/api/confidence/apply');
+    expect(JSON.parse(init.body)).toEqual({ resolveToken: 'sealed', flagName: 'my-flag' });
+  });
+
+  it('uses a custom apiPath', async () => {
+    render(createTestBundle(flags), '/custom/apply');
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/custom/apply', expect.anything()));
+  });
+
+  it('returns defaults and sends nothing without a bundle', () => {
+    const { result } = render(undefined);
+
+    expect(result.current).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('warns with the handler names when the apply endpoint fails', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 404 }));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    render(createTestBundle(flags));
+
+    await vi.waitFor(() => expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('handleApplyRequest')));
+    warnSpy.mockRestore();
   });
 });
