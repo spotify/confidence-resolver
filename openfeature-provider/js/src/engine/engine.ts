@@ -57,6 +57,11 @@ export interface EngineConfig {
   cdnUrl?: string;
   registrationUrl?: string;
   ingestUrl?: string;
+  /**
+   * Enables the Cloudflare ingestor fallback for flag logs: a batch the primary ingestion
+   * endpoint gives up on is re-wrapped with the account id and retried there. Empty disables it.
+   */
+  accountId?: string;
   /** For tests: replaces the exposure filter. */
   applyFilter?: Filter;
 }
@@ -176,6 +181,8 @@ export class Engine {
       reportFailure: e => config.logger.warn('flag-log delivery', e),
       url: config.ingestUrl,
       fetch: config.fetch,
+      accountId: config.accountId,
+      clientSecret: config.clientSecret,
     });
     this.scheduler = new Scheduler({
       flush: () => this.flush(),

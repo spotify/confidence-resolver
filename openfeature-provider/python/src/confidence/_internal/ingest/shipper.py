@@ -6,7 +6,12 @@ from collections.abc import Callable
 
 import httpx
 
+from confidence.proto.confidence.flags.resolver.v1 import internal_api_pb2
+
 DEFAULT_URL = "https://ingestion.confidence.dev/v1/flagLogs:write"
+DEFAULT_FALLBACK_URL = (
+    "https://epx-flags-logs.experimentation-platform.workers.dev/v1/flagLogs:ingest"
+)
 ATTEMPT_TIMEOUT = 5.0
 MAX_ATTEMPTS = 3
 QUEUE_SIZE = 64
@@ -30,12 +35,24 @@ class Shipper:
         queue_size: int = QUEUE_SIZE,
         backoff: float = 0.2,
         report: Callable[[str], None] | None = None,
+        account_id: str | None = None,
+        client_secret: str | None = None,
+        fallback_url: str | None = None,
     ) -> None:
         self._client = client
         self._url = url or DEFAULT_URL
         self._queue_size = queue_size
         self._backoff = backoff
         self._report = report or (lambda _msg: None)
+        # The Cloudflare ingestor fallback: tried when the primary has exhausted its retries.
+        # Both account_id and client_secret must be set for it to be active.
+        self._fallback: tuple[str, str, str] | None = None
+        if account_id and client_secret:
+            self._fallback = (
+                fallback_url or DEFAULT_FALLBACK_URL,
+                account_id,
+                client_secret,
+            )
         self._queue: collections.deque[tuple[bytes, str]] = collections.deque()
         self._cond = threading.Condition()
         self._closed = False
@@ -83,24 +100,48 @@ class Shipper:
                 self._report(str(e))
 
     def _send(self, body: bytes, token: str) -> None:
+        try:
+            self._deliver(body, f"Bearer {token}", self._url)
+            return
+        except Exception as primary_error:
+            if self._fallback is None:
+                raise
+            primary_message = str(primary_error)
+        # The primary gave up after its retries: re-wrap the batch for the Cloudflare ingestor
+        # and give the fallback the same retry budget. The except name is cleared on block
+        # exit, so the primary error's message was captured above.
+        fallback_url, account_id, client_secret = self._fallback
+        wrapped = internal_api_pb2.IngestFlagLogsRequest(
+            account_id=account_id, batch=body
+        ).SerializeToString()
+        try:
+            self._deliver(wrapped, f"ClientSecret {client_secret}", fallback_url)
+        except Exception as fallback_error:
+            raise RuntimeError(
+                f"flag logs: primary and fallback both failed "
+                f"({primary_message}; {fallback_error})"
+            ) from fallback_error
+
+    def _deliver(self, body: bytes, auth: str, url: str) -> None:
+        last: Exception
         for attempt in range(MAX_ATTEMPTS):
             if attempt and self._abandoned.wait(self._backoff * (1 << (attempt - 1))):
                 raise RuntimeError("flag logs: shutdown before delivery")
             try:
-                self._post(body, token)
+                self._post(body, auth, url)
                 return
             except _Retryable as e:
                 last = e
         raise RuntimeError(str(last))
 
-    def _post(self, body: bytes, token: str) -> None:
+    def _post(self, body: bytes, auth: str, url: str) -> None:
         try:
             resp = self._client.post(
-                self._url,
+                url,
                 content=body,
                 headers={
                     "Content-Type": "application/x-protobuf",
-                    "Authorization": f"Bearer {token}",
+                    "Authorization": auth,
                 },
                 timeout=ATTEMPT_TIMEOUT,
                 follow_redirects=False,

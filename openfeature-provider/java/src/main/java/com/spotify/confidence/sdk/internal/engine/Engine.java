@@ -132,7 +132,10 @@ public final class Engine {
             cfg.ingestBaseUrl,
             cfg.httpClient,
             0,
-            t -> cfg.logger.warn("flag log delivery failed", t));
+            t -> cfg.logger.warn("flag log delivery failed", t),
+            cfg.accountId,
+            cfg.clientSecret,
+            null);
   }
 
   /**

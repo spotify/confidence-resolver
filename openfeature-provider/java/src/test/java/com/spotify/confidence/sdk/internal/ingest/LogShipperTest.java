@@ -2,6 +2,7 @@ package com.spotify.confidence.sdk.internal.ingest;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.spotify.confidence.flags.resolver.v1.IngestFlagLogsRequest;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -30,6 +31,86 @@ class LogShipperTest {
     LogShipper shipper = new LogShipper(server.url(), server.client(), queueSize, t -> {});
     shipper.backoffMillis = 1;
     return shipper;
+  }
+
+  /** A shipper with the Cloudflare ingestor fallback pointed at a second fake server. */
+  private LogShipper newTwoDestShipper(FakeIngest primary, FakeIngest fallback, String accountId) {
+    servers.add(primary);
+    servers.add(fallback);
+    LogShipper shipper =
+        new LogShipper(
+            primary.url(), primary.client(), 0, t -> {}, accountId, "s3cret", fallback.url());
+    shipper.backoffMillis = 1;
+    return shipper;
+  }
+
+  @Test
+  void fallsBackAfterThePrimaryExhaustsItsRetries() throws Exception {
+    FakeIngest primary = new FakeIngest(List.of(503, 503, 503), false);
+    FakeIngest fallback = new FakeIngest();
+    LogShipper shipper = newTwoDestShipper(primary, fallback, "acc-1");
+    assertThat(shipper.enqueue("batch-1".getBytes(StandardCharsets.UTF_8), "tok")).isTrue();
+    assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
+    assertThat(primary.requests()).hasSize(3);
+    assertThat(fallback.requests()).hasSize(1);
+    Request sent = fallback.requests().get(0);
+    assertThat(sent.path()).isEqualTo("/v1/flagLogs:ingest");
+    assertThat(sent.auth()).isEqualTo("ClientSecret s3cret");
+    assertThat(sent.contentType()).isEqualTo("application/x-protobuf");
+    IngestFlagLogsRequest wrapped =
+        IngestFlagLogsRequest.parseFrom(sent.body().getBytes(StandardCharsets.UTF_8));
+    assertThat(wrapped.getAccountId()).isEqualTo("acc-1");
+    assertThat(wrapped.getBatch().toByteArray())
+        .isEqualTo("batch-1".getBytes(StandardCharsets.UTF_8));
+    assertThat(shipper.failed()).isZero();
+  }
+
+  @Test
+  void retriesTheFallbackBeforeGivingUp() {
+    FakeIngest primary = new FakeIngest(List.of(503, 503, 503), false);
+    FakeIngest fallback = new FakeIngest(503, 503);
+    LogShipper shipper = newTwoDestShipper(primary, fallback, "acc-1");
+    assertThat(shipper.enqueue("b".getBytes(StandardCharsets.UTF_8), "t")).isTrue();
+    assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
+    assertThat(fallback.requests()).hasSize(3);
+    assertThat(shipper.failed()).isZero();
+  }
+
+  /** A non-retryable rejection from the primary is still a primary failure: the fallback is tried. */
+  @Test
+  void nonRetryablePrimaryStillFallsBack() {
+    FakeIngest primary = new FakeIngest(400);
+    FakeIngest fallback = new FakeIngest();
+    LogShipper shipper = newTwoDestShipper(primary, fallback, "acc-1");
+    assertThat(shipper.enqueue("b".getBytes(StandardCharsets.UTF_8), "t")).isTrue();
+    assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
+    assertThat(primary.requests()).hasSize(1);
+    assertThat(fallback.requests()).hasSize(1);
+    assertThat(shipper.failed()).isZero();
+  }
+
+  @Test
+  void noFallbackWithoutAccountId() {
+    FakeIngest primary = new FakeIngest(List.of(503, 503, 503), false);
+    FakeIngest fallback = new FakeIngest();
+    LogShipper shipper = newTwoDestShipper(primary, fallback, "");
+    assertThat(shipper.enqueue("b".getBytes(StandardCharsets.UTF_8), "t")).isTrue();
+    assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
+    assertThat(primary.requests()).hasSize(3);
+    assertThat(fallback.requests()).isEmpty();
+    assertThat(shipper.failed()).isEqualTo(1);
+  }
+
+  @Test
+  void bothDestinationsFailCountsOnce() {
+    FakeIngest primary = new FakeIngest(List.of(503, 503, 503), false);
+    FakeIngest fallback = new FakeIngest(List.of(503, 503, 503), false);
+    LogShipper shipper = newTwoDestShipper(primary, fallback, "acc-1");
+    assertThat(shipper.enqueue("b".getBytes(StandardCharsets.UTF_8), "t")).isTrue();
+    assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
+    assertThat(primary.requests()).hasSize(3);
+    assertThat(fallback.requests()).hasSize(3);
+    assertThat(shipper.failed()).isEqualTo(1);
   }
 
   @Test
