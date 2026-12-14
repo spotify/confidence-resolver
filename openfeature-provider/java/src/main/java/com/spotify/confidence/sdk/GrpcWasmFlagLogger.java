@@ -157,7 +157,9 @@ public class GrpcWasmFlagLogger implements WasmFlagLogger {
         telemetryFlushFailed.incrementAndGet();
         restoreDrainedCounters(request);
         logger.warn(
-            "Fallback destination {} also failed", LogDestination.LOG_DESTINATION_CLOUDFLARE, fallbackEx);
+            "Fallback destination {} also failed",
+            LogDestination.LOG_DESTINATION_CLOUDFLARE,
+            fallbackEx);
       }
     }
   }

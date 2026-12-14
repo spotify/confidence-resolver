@@ -123,7 +123,9 @@ impl LogSender {
         let account_id = self.account_id.read().await.clone();
 
         for (i, &dest) in DESTINATIONS.iter().enumerate() {
-            let result = self.send_to_destination(dest, logs, account_id.as_deref()).await;
+            let result = self
+                .send_to_destination(dest, logs, account_id.as_deref())
+                .await;
             if result.is_ok() {
                 return Ok(());
             }
