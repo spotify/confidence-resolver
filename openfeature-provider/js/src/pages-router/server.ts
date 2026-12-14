@@ -58,7 +58,7 @@ export async function resolveConfidence(
   const bundle = await provider.resolve(context, opts.flags ?? []);
   // Replace the raw resolveToken in place with its sealed (AES-GCM) form.
   // The apply API route opens it; the client never sees the raw value.
-  return { ...bundle, resolveToken: sealResolveToken(bundle.resolveToken) };
+  return { ...bundle, resolveToken: await sealResolveToken(bundle.resolveToken) };
 }
 
 /**
