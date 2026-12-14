@@ -204,7 +204,6 @@ impl ConfidenceProvider {
             options.client_secret.clone(),
             sdk,
             Arc::clone(&shared_state.account_id),
-            Arc::clone(&shared_state.log_destinations),
             init_labels,
         ));
 
@@ -578,8 +577,8 @@ async fn refresh_state(
         .await
         .map_err(|_| Error::StateFetch(format!("timed out after {timeout:?}")))??;
 
-    if let Some((new_state, account_id, destinations)) = result {
-        state.update(new_state, account_id, destinations).await;
+    if let Some((new_state, account_id)) = result {
+        state.update(new_state, account_id).await;
     } else if !state.is_initialized() {
         return Err(Error::StateFetch("No state returned from CDN".to_string()));
     }
@@ -1609,7 +1608,7 @@ mod tests {
         let (state, account_id) = create_state_with_flag();
         provider
             .state
-            .update(state, account_id, vec![crate::state::LogDestination::Edge])
+            .update(state, account_id)
             .await;
 
         let _ = ASSIGN_LOGGER.checkpoint();
@@ -1844,7 +1843,7 @@ mod tests {
         let fetcher = Arc::clone(&provider.state_fetcher);
         let (initial, account) = crate::test_utils::create_state_with_flag();
         state
-            .update(initial, account, vec![crate::state::LogDestination::Edge])
+            .update(initial, account)
             .await;
         let mut api = open_feature::OpenFeature::default();
         api.set_provider(provider).await;
@@ -1920,7 +1919,7 @@ mod tests {
         let (state, account_id) = create_minimal_state();
         provider
             .state
-            .update(state, account_id, vec![crate::state::LogDestination::Edge])
+            .update(state, account_id)
             .await;
 
         provider

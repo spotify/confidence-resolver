@@ -14,7 +14,7 @@ import (
 	"google.golang.org/grpc"
 )
 
-func TestMultiDestinationFlagLogger_DefaultsToEdge(t *testing.T) {
+func TestMultiDestinationFlagLogger_EdgeFirst(t *testing.T) {
 	var grpcCalled atomic.Int32
 	mockStub := &mockInternalFlagLoggerServiceClient{
 		writeFlagLogsFunc: func(ctx context.Context, req *resolverv1.WriteFlagLogsRequest) (*resolverv1.WriteFlagLogsResponse, error) {
@@ -26,7 +26,6 @@ func TestMultiDestinationFlagLogger_DefaultsToEdge(t *testing.T) {
 	logger := NewMultiDestinationFlagLogger(
 		mockStub,
 		"test-secret",
-		func() []admin.LogDestination { return nil }, // empty destinations
 		func() string { return "test-account" },
 		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	)
@@ -37,36 +36,7 @@ func TestMultiDestinationFlagLogger_DefaultsToEdge(t *testing.T) {
 	logger.Shutdown()
 
 	if grpcCalled.Load() != 1 {
-		t.Errorf("Expected gRPC to be called once (default), got %d", grpcCalled.Load())
-	}
-}
-
-func TestMultiDestinationFlagLogger_RoutesToEdge(t *testing.T) {
-	var grpcCalled atomic.Int32
-	mockStub := &mockInternalFlagLoggerServiceClient{
-		writeFlagLogsFunc: func(ctx context.Context, req *resolverv1.WriteFlagLogsRequest) (*resolverv1.WriteFlagLogsResponse, error) {
-			grpcCalled.Add(1)
-			return &resolverv1.WriteFlagLogsResponse{}, nil
-		},
-	}
-
-	logger := NewMultiDestinationFlagLogger(
-		mockStub,
-		"test-secret",
-		func() []admin.LogDestination {
-			return []admin.LogDestination{admin.LogDestination_LOG_DESTINATION_SPOTIFY_EDGE}
-		},
-		func() string { return "test-account" },
-		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
-	)
-
-	logger.Write(&resolverv1.WriteFlagLogsRequest{
-		FlagAssigned: make([]*resolverv1.FlagAssigned, 1),
-	})
-	logger.Shutdown()
-
-	if grpcCalled.Load() != 1 {
-		t.Errorf("Expected gRPC to be called once, got %d", grpcCalled.Load())
+		t.Errorf("Expected gRPC (primary) to be called once, got %d", grpcCalled.Load())
 	}
 }
 
@@ -86,12 +56,6 @@ func TestMultiDestinationFlagLogger_FallbackOnPrimaryFailure(t *testing.T) {
 				fallbackCalled.Add(1)
 				return nil
 			},
-		},
-		destinations: func() []admin.LogDestination {
-			return []admin.LogDestination{
-				admin.LogDestination_LOG_DESTINATION_SPOTIFY_EDGE,
-				admin.LogDestination_LOG_DESTINATION_CLOUDFLARE,
-			}
 		},
 		logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	}
@@ -123,12 +87,6 @@ func TestMultiDestinationFlagLogger_NoPrimarySuccess_NoFallback(t *testing.T) {
 				return nil
 			},
 		},
-		destinations: func() []admin.LogDestination {
-			return []admin.LogDestination{
-				admin.LogDestination_LOG_DESTINATION_SPOTIFY_EDGE,
-				admin.LogDestination_LOG_DESTINATION_CLOUDFLARE,
-			}
-		},
 		logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	}
 
@@ -158,9 +116,6 @@ func TestMultiDestinationFlagLogger_SkipsEmptyRequest(t *testing.T) {
 	logger := NewMultiDestinationFlagLogger(
 		mockStub,
 		"test-secret",
-		func() []admin.LogDestination {
-			return []admin.LogDestination{admin.LogDestination_LOG_DESTINATION_SPOTIFY_EDGE}
-		},
 		func() string { return "test-account" },
 		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	)
@@ -181,9 +136,6 @@ func TestMultiDestinationFlagLogger_SendsTelemetryOnlyRequest(t *testing.T) {
 				called.Add(1)
 				return nil
 			},
-		},
-		destinations: func() []admin.LogDestination {
-			return []admin.LogDestination{admin.LogDestination_LOG_DESTINATION_SPOTIFY_EDGE}
 		},
 		logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	}
@@ -209,12 +161,6 @@ func TestMultiDestinationFlagLogger_AllDestinationsFail(t *testing.T) {
 				return errors.New("cloudflare failed")
 			},
 		},
-		destinations: func() []admin.LogDestination {
-			return []admin.LogDestination{
-				admin.LogDestination_LOG_DESTINATION_SPOTIFY_EDGE,
-				admin.LogDestination_LOG_DESTINATION_CLOUDFLARE,
-			}
-		},
 		logger: testLogger,
 	}
 
@@ -232,8 +178,10 @@ func TestMultiDestinationFlagLogger_AllDestinationsFail(t *testing.T) {
 	}
 }
 
-func TestMultiDestinationFlagLogger_CloudflarePrimary(t *testing.T) {
-	var cfCalled, grpcCalled atomic.Int32
+// The delivery policy is fixed: even when the CDN state prefers Cloudflare, the loop tries
+// Spotify Edge first.
+func TestMultiDestinationFlagLogger_FixedOrderEdgeFirst(t *testing.T) {
+	var grpcCalled, cfCalled atomic.Int32
 
 	logger := &MultiDestinationFlagLogger{
 		senders: map[admin.LogDestination]logSender{
@@ -246,12 +194,6 @@ func TestMultiDestinationFlagLogger_CloudflarePrimary(t *testing.T) {
 				return nil
 			},
 		},
-		destinations: func() []admin.LogDestination {
-			return []admin.LogDestination{
-				admin.LogDestination_LOG_DESTINATION_CLOUDFLARE,
-				admin.LogDestination_LOG_DESTINATION_SPOTIFY_EDGE,
-			}
-		},
 		logger: slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	}
 
@@ -260,11 +202,26 @@ func TestMultiDestinationFlagLogger_CloudflarePrimary(t *testing.T) {
 	})
 	logger.Shutdown()
 
-	if cfCalled.Load() != 1 {
-		t.Errorf("Expected Cloudflare (primary) to be called once, got %d", cfCalled.Load())
+	if grpcCalled.Load() != 1 {
+		t.Errorf("Expected gRPC (primary) to be called once, got %d", grpcCalled.Load())
 	}
-	if grpcCalled.Load() != 0 {
-		t.Errorf("Expected gRPC (fallback) NOT to be called on primary success, got %d", grpcCalled.Load())
+	if cfCalled.Load() != 0 {
+		t.Errorf("Expected Cloudflare NOT to be called when the primary succeeds, got %d", cfCalled.Load())
+	}
+}
+
+func TestIsRetryableHTTPErr(t *testing.T) {
+	if !isRetryableHTTPErr(&statusError{code: 503}) {
+		t.Error("503 should be retryable")
+	}
+	if !isRetryableHTTPErr(&statusError{code: 429}) {
+		t.Error("429 should be retryable")
+	}
+	if isRetryableHTTPErr(&statusError{code: 400}) {
+		t.Error("400 should not be retryable")
+	}
+	if !isRetryableHTTPErr(errors.New("dial tcp: connection refused")) {
+		t.Error("network errors should be retryable")
 	}
 }
 

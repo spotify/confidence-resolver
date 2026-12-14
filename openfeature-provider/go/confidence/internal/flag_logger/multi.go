@@ -16,16 +16,15 @@ import (
 // logSender is a synchronous function that sends flag logs to a single destination.
 type logSender func(ctx context.Context, request *resolverv1.WriteFlagLogsRequest) error
 
-// MultiDestinationFlagLogger routes flag logs to destinations specified by the
-// CDN state. The first destination is primary; the second is fallback on error.
-// If no destinations are configured, it defaults to Spotify Edge (gRPC).
+// MultiDestinationFlagLogger routes flag logs with a fixed delivery policy: Spotify Edge
+// first (primary), the Cloudflare ingestor as fallback on error. The order does not depend
+// on the CDN state's log_destinations.
 type MultiDestinationFlagLogger struct {
-	senders      map[admin.LogDestination]logSender
-	destinations func() []admin.LogDestination
-	logger       *slog.Logger
-	wg           sync.WaitGroup
-	attempts     atomic.Int64
-	failures     atomic.Int64
+	senders  map[admin.LogDestination]logSender
+	logger   *slog.Logger
+	wg       sync.WaitGroup
+	attempts atomic.Int64
+	failures atomic.Int64
 	TelemetryCounters
 }
 
@@ -35,12 +34,10 @@ type MultiDestinationFlagLogger struct {
 // grpcStub is the existing gRPC client for the Spotify Edge path.
 // httpClient is used for the Cloudflare HTTP path (nil uses default).
 // clientSecret is used for authorization on both paths.
-// destinations returns the current ordered list of log destinations.
 // accountID returns the current account ID (needed for the Cloudflare path).
 func NewMultiDestinationFlagLogger(
 	grpcStub resolverv1.InternalFlagLoggerServiceClient,
 	clientSecret string,
-	destinations func() []admin.LogDestination,
 	accountID func() string,
 	logger *slog.Logger,
 ) *MultiDestinationFlagLogger {
@@ -52,9 +49,8 @@ func NewMultiDestinationFlagLogger(
 	}
 
 	return &MultiDestinationFlagLogger{
-		senders:      senders,
-		destinations: destinations,
-		logger:       logger,
+		senders: senders,
+		logger:  logger,
 	}
 }
 
@@ -138,14 +134,13 @@ func (m *MultiDestinationFlagLogger) Write(request *resolverv1.WriteFlagLogsRequ
 	}()
 }
 
-// resolveDestinations returns the ordered list of destinations to try.
-// Falls back to Spotify Edge if none are configured.
+// resolveDestinations returns the ordered destinations to try. The policy is fixed: Spotify
+// Edge first, then the Cloudflare ingestor as fallback, regardless of the CDN state.
 func (m *MultiDestinationFlagLogger) resolveDestinations() []admin.LogDestination {
-	dests := m.destinations()
-	if len(dests) == 0 {
-		return []admin.LogDestination{admin.LogDestination_LOG_DESTINATION_SPOTIFY_EDGE}
+	return []admin.LogDestination{
+		admin.LogDestination_LOG_DESTINATION_SPOTIFY_EDGE,
+		admin.LogDestination_LOG_DESTINATION_CLOUDFLARE,
 	}
-	return dests
 }
 
 // Shutdown waits for all pending async writes to complete.

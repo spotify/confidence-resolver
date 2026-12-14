@@ -688,8 +688,9 @@ export class ConfidenceServerProviderLocal implements Provider {
    * `flush()` rejects only on transport errors.
    */
   private async sendFlagLogs(encodedWriteFlagLogRequest: Uint8Array, signal = this.main.signal): Promise<boolean> {
-    const destinations =
-      this.logDestinations.length > 0 ? this.logDestinations : [LogDestination.LOG_DESTINATION_SPOTIFY_EDGE];
+    // Fixed delivery policy: Spotify Edge first, then the Cloudflare ingestor as fallback,
+    // regardless of what the CDN state's logDestinations says.
+    const destinations = [LogDestination.LOG_DESTINATION_SPOTIFY_EDGE, LogDestination.LOG_DESTINATION_CLOUDFLARE];
 
     for (let i = 0; i < destinations.length; i++) {
       const isLast = i === destinations.length - 1;
