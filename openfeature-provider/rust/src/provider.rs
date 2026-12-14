@@ -1606,10 +1606,7 @@ mod tests {
         assert!(provider.disable_exposure_collection);
 
         let (state, account_id) = create_state_with_flag();
-        provider
-            .state
-            .update(state, account_id)
-            .await;
+        provider.state.update(state, account_id).await;
 
         let _ = ASSIGN_LOGGER.checkpoint();
         let _ = RESOLVE_LOGGER.checkpoint();
@@ -1842,9 +1839,7 @@ mod tests {
         let state = Arc::clone(&provider.state);
         let fetcher = Arc::clone(&provider.state_fetcher);
         let (initial, account) = crate::test_utils::create_state_with_flag();
-        state
-            .update(initial, account)
-            .await;
+        state.update(initial, account).await;
         let mut api = open_feature::OpenFeature::default();
         api.set_provider(provider).await;
         assert_eq!(state.status(), ProviderStatus::Ready);
@@ -1917,10 +1912,7 @@ mod tests {
 
         // Set minimal state (no flags configured)
         let (state, account_id) = create_minimal_state();
-        provider
-            .state
-            .update(state, account_id)
-            .await;
+        provider.state.update(state, account_id).await;
 
         provider
     }
