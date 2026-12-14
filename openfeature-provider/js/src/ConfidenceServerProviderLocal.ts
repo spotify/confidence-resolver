@@ -66,6 +66,12 @@ export interface ProviderOptions {
    */
   materializationStore?: MaterializationStore | 'remote';
   fetch?: typeof fetch;
+  /**
+   * Enables the Cloudflare ingestor fallback for flag logs: when the primary ingestion endpoint
+   * fails after retries, batches are re-wrapped with the account id and retried against the
+   * Cloudflare ingestor (authenticated with the flagClientSecret). Omit to disable the fallback.
+   */
+  accountId?: string;
 }
 
 /** Provider options plus the endpoints the tests point elsewhere. */
@@ -110,6 +116,7 @@ export class ConfidenceServerProviderLocal implements Provider {
       cdnUrl: options.cdnUrl,
       registrationUrl: options.registrationUrl,
       ingestUrl: options.ingestUrl,
+      accountId: options.accountId,
       logger: { warn: (m, e) => logger.warn(m, e), error: (m, e) => logger.error(m, e) },
       onReady: () => {
         this.status = castStringToEnum<ProviderStatus>('READY');

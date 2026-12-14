@@ -4,11 +4,26 @@ import time
 import httpx
 
 from confidence._internal.ingest.shipper import Shipper
-from tests.testutil.backend import INGEST_URL, Backend
+from tests.testutil.backend import FALLBACK_URL, INGEST_URL, Backend
 
 
 def make_shipper(backend: Backend, **kw) -> Shipper:
     return Shipper(backend.client, url=INGEST_URL, backoff=0.001, **kw)
+
+
+def make_two_dest_shipper(
+    backend: Backend, account_id: str | None = "acc-1", **kw
+) -> Shipper:
+    """A shipper with the Cloudflare ingestor fallback configured (unless account_id is None)."""
+    return Shipper(
+        backend.client,
+        url=INGEST_URL,
+        fallback_url=FALLBACK_URL,
+        account_id=account_id,
+        client_secret="s3cret",
+        backoff=0.001,
+        **kw,
+    )
 
 
 def test_ships_verbatim_with_token():
@@ -37,6 +52,61 @@ def test_gives_up_after_three_attempts():
     s.enqueue(b"x", "tok")
     assert s.close(5)
     assert b.batches() == [] and s.failed == 1 and len(errors) == 1
+
+
+def test_falls_back_after_primary_exhausts_retries():
+    b = Backend()
+    b.fail_ingest(500, 500, 500)
+    s = make_two_dest_shipper(b)
+    s.enqueue(b"batch-1", "tok")
+    assert s.close(5)
+    assert b.batches() == []
+    fb = b.fallback_batches()
+    assert len(fb) == 1
+    assert fb[0].auth == "ClientSecret s3cret"
+    assert fb[0].account_id == "acc-1"
+    assert fb[0].body == b"batch-1"
+    assert s.failed == 0
+
+
+def test_fallback_retries_then_succeeds():
+    b = Backend()
+    b.fail_ingest(500, 500, 500)
+    b.fail_fallback(503, 503)
+    s = make_two_dest_shipper(b)
+    s.enqueue(b"x", "tok")
+    assert s.close(5)
+    assert len(b.fallback_batches()) == 1 and s.failed == 0
+
+
+def test_non_retryable_primary_still_falls_back():
+    b = Backend()
+    b.fail_ingest(400)
+    s = make_two_dest_shipper(b)
+    s.enqueue(b"x", "tok")
+    assert s.close(5)
+    assert len(b.fallback_batches()) == 1 and s.failed == 0
+
+
+def test_no_fallback_without_account_id():
+    b = Backend()
+    b.fail_ingest(500, 500, 500)
+    errors: list[str] = []
+    s = make_two_dest_shipper(b, account_id=None, report=errors.append)
+    s.enqueue(b"x", "tok")
+    assert s.close(5)
+    assert b.fallback_batches() == [] and s.failed == 1 and len(errors) == 1
+
+
+def test_both_destinations_fail_counts_once():
+    b = Backend()
+    b.fail_ingest(500, 500, 500)
+    b.fail_fallback(500, 500, 500)
+    errors: list[str] = []
+    s = make_two_dest_shipper(b, report=errors.append)
+    s.enqueue(b"x", "tok")
+    assert s.close(5)
+    assert s.failed == 1 and len(errors) == 1
 
 
 def test_rejection_is_not_retried():

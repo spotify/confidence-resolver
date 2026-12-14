@@ -55,6 +55,10 @@ type Config struct {
 	CDNBaseURL      string
 	IngestBaseURL   string
 	RegistrationURL string // test override; empty uses the production endpoint
+	// AccountID enables the Cloudflare ingestor fallback for flag logs: batches the
+	// primary ingestion endpoint gives up on are re-wrapped with it and retried there.
+	// Empty disables the fallback.
+	AccountID string
 
 	Instances      int
 	MaxMemoryBytes uint64
@@ -147,6 +151,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	}
 	e.shipper = ingest.New(ingest.Config{
 		BaseURL: cfg.IngestBaseURL, Client: cfg.HTTPClient,
+		AccountID: cfg.AccountID, ClientSecret: cfg.ClientSecret,
 		Report: func(err error) { cfg.Logger.Warn("flag log delivery failed", "error", err) },
 	})
 	return e, nil

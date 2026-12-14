@@ -1,0 +1,17 @@
+// Request wrapper for sending flag logs to the Cloudflare ingestor, the fallback
+// destination tried after the primary ingestion endpoint has exhausted its retries.
+// Wire contract with the ingestor: field 1 is the account the logs belong to (it
+// partitions storage per account), field 2 is an encoded WriteFlagLogsRequest
+// (bytes is wire-identical to a nested message).
+syntax = "proto3";
+
+package confidence.flags.resolver.v1;
+
+option java_package = "com.spotify.confidence.flags.resolver.v1";
+option java_multiple_files = true;
+option java_outer_classname = "InternalApiProto";
+
+message IngestFlagLogsRequest {
+  string account_id = 1;
+  bytes batch = 2;
+}

@@ -8,6 +8,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	resolverpb "github.com/spotify/confidence-resolver/openfeature-provider/go/confidence/internal/s2wpb/resolverpb"
 )
 
 type server struct {
@@ -40,6 +44,21 @@ func newShipper(t *testing.T, s *server, queue int) *Shipper {
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
 	sh := New(Config{BaseURL: srv.URL, Client: srv.Client(), QueueSize: queue})
+	sh.backoff = time.Millisecond
+	return sh
+}
+
+// newTwoDestShipper wires the primary and Cloudflare fallback destinations to separate servers.
+// An empty accountID leaves the fallback disabled.
+func newTwoDestShipper(t *testing.T, primary, fallback *server, accountID string) *Shipper {
+	psrv := httptest.NewServer(primary)
+	t.Cleanup(psrv.Close)
+	fsrv := httptest.NewServer(fallback)
+	t.Cleanup(fsrv.Close)
+	sh := New(Config{
+		BaseURL: psrv.URL, FallbackBaseURL: fsrv.URL, Client: psrv.Client(),
+		AccountID: accountID, ClientSecret: "s3cret",
+	})
 	sh.backoff = time.Millisecond
 	return sh
 }
@@ -83,6 +102,90 @@ func TestRetries(t *testing.T) {
 				t.Errorf("requests=%d failed=%d, want %d %d", len(s.got), sh.Failed(), tc.requests, tc.failed)
 			}
 		})
+	}
+}
+
+// The primary exhausted its retries: the batch is re-wrapped and retried on the fallback.
+func TestFallbackAfterPrimaryExhaustsRetries(t *testing.T) {
+	primary := &server{statuses: []int{503, 503, 503}}
+	fb := &server{}
+	sh := newTwoDestShipper(t, primary, fb, "acc-1")
+	sh.Enqueue([]byte("batch-1"), "tok")
+	if err := sh.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(primary.got) != 3 {
+		t.Errorf("primary requests=%d, want 3", len(primary.got))
+	}
+	if len(fb.got) != 1 {
+		t.Fatalf("fallback requests=%d, want 1", len(fb.got))
+	}
+	got := fb.got[0]
+	if got.path != "/v1/flagLogs:ingest" || got.auth != "ClientSecret s3cret" || got.contentType != "application/x-protobuf" {
+		t.Errorf("fallback request %+v", got)
+	}
+	var wrapped resolverpb.IngestFlagLogsRequest
+	if err := proto.Unmarshal([]byte(got.body), &wrapped); err != nil {
+		t.Fatal(err)
+	}
+	if wrapped.AccountId != "acc-1" || string(wrapped.Batch) != "batch-1" {
+		t.Errorf("wrapped payload account=%q batch=%q", wrapped.AccountId, wrapped.Batch)
+	}
+	if sh.Failed() != 0 {
+		t.Errorf("Failed()=%d, want 0", sh.Failed())
+	}
+}
+
+func TestFallbackRetriesAndThenSucceeds(t *testing.T) {
+	primary := &server{statuses: []int{503, 503, 503}}
+	fb := &server{statuses: []int{503, 503}}
+	sh := newTwoDestShipper(t, primary, fb, "acc-1")
+	sh.Enqueue([]byte("b"), "t")
+	if err := sh.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(fb.got) != 3 || sh.Failed() != 0 {
+		t.Errorf("fallback requests=%d failed=%d, want 3 0", len(fb.got), sh.Failed())
+	}
+}
+
+// A non-retryable rejection from the primary is still a primary failure: the fallback is tried.
+func TestFallbackTriggeredByNonRetryableStatus(t *testing.T) {
+	primary := &server{statuses: []int{400}}
+	fb := &server{}
+	sh := newTwoDestShipper(t, primary, fb, "acc-1")
+	sh.Enqueue([]byte("b"), "t")
+	if err := sh.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(primary.got) != 1 || len(fb.got) != 1 || sh.Failed() != 0 {
+		t.Errorf("primary=%d fallback=%d failed=%d, want 1 1 0", len(primary.got), len(fb.got), sh.Failed())
+	}
+}
+
+func TestNoFallbackWithoutAccountID(t *testing.T) {
+	primary := &server{statuses: []int{503, 503, 503}}
+	fb := &server{}
+	sh := newTwoDestShipper(t, primary, fb, "")
+	sh.Enqueue([]byte("b"), "t")
+	if err := sh.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(primary.got) != 3 || len(fb.got) != 0 || sh.Failed() != 1 {
+		t.Errorf("primary=%d fallback=%d failed=%d, want 3 0 1", len(primary.got), len(fb.got), sh.Failed())
+	}
+}
+
+func TestBothDestinationsFailCountsOnce(t *testing.T) {
+	primary := &server{statuses: []int{503, 503, 503}}
+	fb := &server{statuses: []int{503, 503, 503}}
+	sh := newTwoDestShipper(t, primary, fb, "acc-1")
+	sh.Enqueue([]byte("b"), "t")
+	if err := sh.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(primary.got) != 3 || len(fb.got) != 3 || sh.Failed() != 1 {
+		t.Errorf("primary=%d fallback=%d failed=%d, want 3 3 1", len(primary.got), len(fb.got), sh.Failed())
 	}
 }
 

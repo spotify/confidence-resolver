@@ -41,6 +41,7 @@ public final class LocalProviderConfig {
   private final Duration retryInterval;
   private final String cdnBaseUrl;
   private final String ingestBaseUrl;
+  private final String accountId;
   private final HttpClientFactory httpClientFactory;
   private final Logger logger;
 
@@ -57,6 +58,7 @@ public final class LocalProviderConfig {
     this.retryInterval = b.retryInterval;
     this.cdnBaseUrl = b.cdnBaseUrl;
     this.ingestBaseUrl = b.ingestBaseUrl;
+    this.accountId = b.accountId;
     this.httpClientFactory = b.httpClientFactory;
     this.logger = b.logger;
   }
@@ -121,6 +123,14 @@ public final class LocalProviderConfig {
     return ingestBaseUrl;
   }
 
+  /**
+   * The account id enabling the Cloudflare ingestor fallback for flag logs; empty disables the
+   * fallback.
+   */
+  public String getAccountId() {
+    return accountId;
+  }
+
   public HttpClientFactory getHttpClientFactory() {
     return httpClientFactory;
   }
@@ -144,6 +154,7 @@ public final class LocalProviderConfig {
     private Duration retryInterval;
     private String cdnBaseUrl = "";
     private String ingestBaseUrl = "";
+    private String accountId = "";
     private HttpClientFactory httpClientFactory = HttpClientFactory.defaultFactory();
     private Logger logger = LoggerFactory.getLogger(OpenFeatureLocalResolveProvider.class);
 
@@ -222,6 +233,16 @@ public final class LocalProviderConfig {
     /** Overrides the flag-log ingestion base URL (for tests). */
     public Builder ingestBaseUrl(String ingestBaseUrl) {
       this.ingestBaseUrl = ingestBaseUrl == null ? "" : ingestBaseUrl;
+      return this;
+    }
+
+    /**
+     * Enables the Cloudflare ingestor fallback for flag logs: when the primary ingestion endpoint
+     * fails after retries, batches are re-wrapped with the account id and retried against the
+     * Cloudflare ingestor (authenticated with the client secret). Empty disables the fallback.
+     */
+    public Builder accountId(String accountId) {
+      this.accountId = accountId == null ? "" : accountId;
       return this;
     }
 

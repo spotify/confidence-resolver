@@ -13,6 +13,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
+import com.google.protobuf.ByteString;
+import com.spotify.confidence.flags.resolver.v1.IngestFlagLogsRequest;
+
 /**
  * Sends batches from a bounded queue on a background thread. Batches the queue can't hold are
  * dropped and counted rather than blocking the caller, which may be inside a WASM call.
@@ -24,7 +27,12 @@ public final class LogShipper {
   /** The regionless production ingestion host. */
   public static final String DEFAULT_BASE_URL = "https://ingestion.confidence.dev";
 
+  /** The Cloudflare ingestor, the fallback destination tried when the primary gives up. */
+  public static final String DEFAULT_FALLBACK_BASE_URL =
+      "https://epx-flags-logs.experimentation-platform.workers.dev";
+
   private static final String PATH = "/v1/flagLogs:write";
+  private static final String FALLBACK_PATH = "/v1/flagLogs:ingest";
   private static final Duration ATTEMPT_TIMEOUT = Duration.ofSeconds(5);
   private static final int MAX_ATTEMPTS = 3;
 
@@ -33,8 +41,12 @@ public final class LogShipper {
 
   private record Batch(byte[] body, String token) {}
 
+  /** The secondary destination: the Cloudflare ingestor, which partitions storage per account. */
+  private record Fallback(String url, String accountId, String clientSecret) {}
+
   private final String url;
   private final HttpClient client;
+  private final Fallback fallback;
   private final ArrayBlockingQueue<Batch> queue;
   private final CountDownLatch done = new CountDownLatch(1);
   private final AtomicBoolean closed = new AtomicBoolean();
@@ -48,7 +60,33 @@ public final class LogShipper {
    * queueSize zero (64 batches), report null (ignore delivery failures).
    */
   public LogShipper(String baseUrl, HttpClient client, int queueSize, Consumer<Throwable> report) {
+    this(baseUrl, client, queueSize, report, null, null, null);
+  }
+
+  /**
+   * Creates a shipper. Non-empty {@code accountId} and {@code clientSecret} enable the Cloudflare
+   * ingestor fallback: a batch the primary endpoint gives up on is re-wrapped with the account id
+   * and retried there. {@code fallbackBaseUrl} is a test override; empty uses the production host.
+   */
+  public LogShipper(
+      String baseUrl,
+      HttpClient client,
+      int queueSize,
+      Consumer<Throwable> report,
+      String accountId,
+      String clientSecret,
+      String fallbackBaseUrl) {
     this.url = (baseUrl == null || baseUrl.isEmpty() ? DEFAULT_BASE_URL : baseUrl) + PATH;
+    this.fallback =
+        accountId == null || accountId.isEmpty() || clientSecret == null || clientSecret.isEmpty()
+            ? null
+            : new Fallback(
+                (fallbackBaseUrl == null || fallbackBaseUrl.isEmpty()
+                        ? DEFAULT_FALLBACK_BASE_URL
+                        : fallbackBaseUrl)
+                    + FALLBACK_PATH,
+                accountId,
+                clientSecret);
     this.client = client == null ? HttpClient.newHttpClient() : client;
     this.queue = new ArrayBlockingQueue<>(queueSize <= 0 ? 64 : queueSize);
     this.report = report == null ? t -> {} : report;
@@ -122,8 +160,32 @@ public final class LogShipper {
     }
   }
 
-  /** Retries retryable failures (429, 5xx, network) up to {@link #MAX_ATTEMPTS} times. */
+  /** Retries retryable failures (429, 5xx, network) up to {@link #MAX_ATTEMPTS} times per destination. */
   private Throwable send(Batch batch) {
+    Throwable error = deliver(url, "Bearer " + batch.token(), batch.body());
+    if (error == null || fallback == null) {
+      return error;
+    }
+    // The primary gave up after its retries: re-wrap the batch for the Cloudflare ingestor
+    // and give the fallback the same retry budget.
+    byte[] wrapped =
+        IngestFlagLogsRequest.newBuilder()
+            .setAccountId(fallback.accountId())
+            .setBatch(ByteString.copyFrom(batch.body()))
+            .build()
+            .toByteArray();
+    Throwable fallbackError = deliver(fallback.url(), "ClientSecret " + fallback.clientSecret(), wrapped);
+    if (fallbackError == null) {
+      return null;
+    }
+    return new RuntimeException(
+        "flag logs: primary and fallback both failed (" + error.getMessage() + "; "
+            + fallbackError.getMessage() + ")",
+        fallbackError);
+  }
+
+  /** One destination's retry loop; returns the last error, or {@code null} when delivered. */
+  private Throwable deliver(String url, String auth, byte[] body) {
     Throwable error = null;
     for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       if (attempt > 0) {
@@ -134,7 +196,7 @@ public final class LogShipper {
           return e;
         }
       }
-      error = post(batch);
+      error = post(url, auth, body);
       if (error == null || !retryable(error)) {
         return error;
       }
@@ -147,13 +209,13 @@ public final class LogShipper {
   }
 
   /** Posts one batch; a retryable flag is carried by the exception's subtype. */
-  private Throwable post(Batch batch) {
+  private Throwable post(String url, String auth, byte[] body) {
     HttpRequest request =
         HttpRequest.newBuilder(URI.create(url))
             .timeout(ATTEMPT_TIMEOUT)
             .header("Content-Type", "application/x-protobuf")
-            .header("Authorization", "Bearer " + batch.token())
-            .POST(HttpRequest.BodyPublishers.ofByteArray(batch.body()))
+            .header("Authorization", auth)
+            .POST(HttpRequest.BodyPublishers.ofByteArray(body))
             .build();
     try {
       HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
