@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.22.1](https://github.com/spotify/confidence-resolver/compare/openfeature-provider-java-v0.22.0...openfeature-provider-java-v0.22.1) (2026-12-14)
+
+### Bug Fixes
+
+* Exclude bundled gRPC native libraries so applications can load their own BoringSSL and epoll libraries ([#749](https://github.com/spotify/confidence-resolver/pull/749)).
+
 ## [0.22.0](https://github.com/spotify/confidence-resolver/compare/openfeature-provider-java-v0.21.0...openfeature-provider-java-v0.22.0) (2026-09-08)
 
 
