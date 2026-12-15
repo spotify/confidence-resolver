@@ -1,12 +1,10 @@
 import type { EvaluationContext } from '@openfeature/server-sdk';
 import type { GetServerSideProps, GetServerSidePropsContext, GetServerSidePropsResult, Redirect } from 'next';
-import * as FlagBundle from '../flag-bundle';
-import { ErrorCode } from '../types';
-import { getConfidenceProvider } from './common';
-import { sealResolveToken } from './token';
+import { resolveConfidence } from './common';
 import type { ConfidencePageProps } from './types';
 
 export type { ConfidencePageProps } from './types';
+export { resolveConfidence };
 
 export interface WithConfidenceOptions {
   /** Use a non-default OpenFeature provider by name. */
@@ -34,32 +32,6 @@ export type WithConfidenceResult<P extends { [key: string]: any; confidence?: ne
     }
   | { redirect: Redirect }
   | { notFound: true };
-
-function providerMissingBundle(providerName?: string): ConfidencePageProps {
-  return FlagBundle.error(
-    ErrorCode.GENERAL,
-    `OpenFeature provider${
-      providerName ? ` "${providerName}"` : ''
-    } is not a ConfidenceServerProviderLocal. Register one with OpenFeature.setProviderAndWait — typically in instrumentation.ts.`,
-  );
-}
-
-/**
- * Low-level: resolve flags into a `ConfidencePageProps` payload. Use this if
- * you want flag resolution outside the `withConfidence` flow (e.g. inside a
- * custom decorator). Most callers should just use `withConfidence`.
- */
-export async function resolveConfidence(
-  context: EvaluationContext,
-  opts: { flags?: string[]; providerName?: string } = {},
-): Promise<ConfidencePageProps> {
-  const provider = getConfidenceProvider(opts.providerName);
-  if (!provider) return providerMissingBundle(opts.providerName);
-  const bundle = await provider.resolve(context, opts.flags ?? []);
-  // Replace the raw resolveToken in place with its sealed (AES-GCM) form.
-  // The apply API route opens it; the client never sees the raw value.
-  return { ...bundle, resolveToken: await sealResolveToken(bundle.resolveToken) };
-}
 
 /**
  * `getServerSideProps` decorator. Pass a single function that does your data

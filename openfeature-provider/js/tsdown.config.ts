@@ -71,4 +71,13 @@ export default defineConfig([
     ...reactBase,
     external: [...(reactBase.external || []), 'next', /^node:/],
   },
+  // Framework-agnostic server helpers (Web Request/Response): React Router, TanStack Start, ...
+  {
+    entry: { web: './src/web.ts' },
+    platform: 'neutral',
+    // reactBase (not base) because it keeps @openfeature/server-sdk external: a bundled copy would
+    // be a second OpenFeature singleton that can't see the provider the app registered.
+    ...reactBase,
+    external: [...(reactBase.external || []), /^node:/],
+  },
 ]);

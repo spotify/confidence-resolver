@@ -15,7 +15,7 @@ flags locally for minimal latency.
   [remote materialization store](#remote-store) read it over the network).
 - **Automatic sync**: picks up a new flag module as flags change.
 - **Exposure logging** and resolve analytics, batched to the Confidence backend.
-- **[React integration](./README-REACT.md)** for Next.js App Router and Pages Router.
+- **[React integration](./README-REACT.md)** for the Next.js App Router and Pages Router, React Router, TanStack Start and other frameworks that render React on the server.
 
 Not yet supported in this version: event tracking (`track()` logs a warning once and does nothing).
 

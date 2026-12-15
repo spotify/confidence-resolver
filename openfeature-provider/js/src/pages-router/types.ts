@@ -6,7 +6,7 @@ export type ConfidenceProvider = ConfidenceServerProviderLocal;
 
 /**
  * Server-to-client transport payload returned from `withConfidence` and
- * consumed by `<ConfidencePagesProvider>`. Structurally a `FlagBundle` whose
+ * consumed by `<ConfidenceBundleProvider>`. Structurally a `FlagBundle` whose
  * `resolveToken` has been sealed (AES-GCM) — the apply API route is the only
  * thing that opens it.
  */

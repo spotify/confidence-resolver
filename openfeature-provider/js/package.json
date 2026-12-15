@@ -40,6 +40,10 @@
       "types": "./dist/pages-router/api.d.ts",
       "default": "./dist/pages-router/api.js"
     },
+    "./web": {
+      "types": "./dist/web.d.ts",
+      "default": "./dist/web.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

@@ -393,10 +393,10 @@ export default async function Page() {
 
 ## Next.js Pages Router
 
-When using the Pages Router, three subexports under `./pages-router/*` cover the equivalent of the App Router integration above. The client hooks (`useFlag`, `useFlagDetails`) are the same — only the server plumbing differs.
+When using the Pages Router, `./pages-router/server`, `./pages-router/api` and the `ConfidenceBundleProvider` from `./react-client` cover the equivalent of the App Router integration above. The client hooks (`useFlag`, `useFlagDetails`) are the same — only the server plumbing differs.
 
 - **`pages-router/server`** — `withConfidence`, a `getServerSideProps` decorator that resolves the flag bundle for the request and merges it into `pageProps`.
-- **`pages-router/client`** — `<ConfidencePagesProvider>`, which reads the bundle from `pageProps` and exposes it to the `useFlag` / `useFlagDetails` hooks (re-used as-is from `react-client`).
+- **`react-client`** — `<ConfidenceBundleProvider>`, which takes the bundle from `pageProps` and exposes it to the `useFlag` / `useFlagDetails` hooks. (`<ConfidencePagesProvider>` from `pages-router/client` still works but is deprecated.)
 - **`pages-router/api`** — `applyHandler`, the `/api/confidence/apply` POST handler the client uses to log exposure when a flag is read.
 
 Provider registration is router-agnostic: use the same [`instrumentation.ts`](#1-set-up-the-provider-server-side) setup shown for the App Router.
@@ -435,21 +435,21 @@ export const getServerSideProps = withConfidence(async ({ req }) => ({
 }));
 ```
 
-### 2. Wrap your tree with `<ConfidencePagesProvider>`
+### 2. Wrap your tree with `<ConfidenceBundleProvider>`
 
-Any component that calls `useFlag` / `useFlagDetails` must sit under a `<ConfidencePagesProvider>`. The simplest placement is `_app.tsx`, which covers every page in one spot — but the wrapper works anywhere in the tree, so per-page wrapping is also fine if you'd rather not touch `_app.tsx`.
+Any component that calls `useFlag` / `useFlagDetails` must sit under a `<ConfidenceBundleProvider>`. The simplest placement is `_app.tsx`, which covers every page in one spot — but the wrapper works anywhere in the tree, so per-page wrapping is also fine if you'd rather not touch `_app.tsx`.
 
 ```tsx
 // pages/_app.tsx
 import type { AppProps } from 'next/app';
-import { ConfidencePagesProvider } from '@spotify-confidence/openfeature-server-provider-local/pages-router/client';
+import { ConfidenceBundleProvider } from '@spotify-confidence/openfeature-server-provider-local/react-client';
 
 export default function App({ Component, pageProps }: AppProps) {
   const { confidence, ...rest } = pageProps;
   return (
-    <ConfidencePagesProvider confidence={confidence}>
+    <ConfidenceBundleProvider bundle={confidence}>
       <Component {...rest} />
-    </ConfidencePagesProvider>
+    </ConfidenceBundleProvider>
   );
 }
 ```
@@ -466,9 +466,9 @@ import { applyHandler } from '@spotify-confidence/openfeature-server-provider-lo
 export default applyHandler();
 ```
 
-If you need to mount it elsewhere, pass the same path to `<ConfidencePagesProvider apiPath="...">`.
+If you need to mount it elsewhere, pass the same path to `<ConfidenceBundleProvider apiPath="...">`.
 
-### Resolve token security
+### Sealing the resolve token (`CONFIDENCE_TOKEN_KEY`)
 
 In the App Router, the resolve token stays in the encrypted closure of a server action. The Pages Router has no equivalent, so the lib **seals the token with AES-256-GCM** before it ever reaches the browser. Set a server-only key:
 
@@ -482,6 +482,133 @@ The client only ever sees the sealed value; the apply API route opens it server-
 
 - No equivalent to `getFlag` / `getFlagDetails` server functions — call `OpenFeature.getClient().getXxxValue(...)` directly inside `getServerSideProps` if you need eager-exposure server-only resolution.
 - No `getStaticProps` support: flag resolution is per-request and depends on evaluation context.
+
+## React Router, TanStack Start and other frameworks
+
+Any framework that renders React on the server and gives you a Web `Request` can use the same pieces as the Pages Router, from framework-neutral entries:
+
+- **`web`**: `resolveConfidence(context)` resolves the bundle and seals its token; `handleApplyRequest(request)` is the exposure endpoint and returns a `Response`.
+- **`react-client`**: `<ConfidenceBundleProvider>`, `useFlag` and `useFlagDetails`.
+
+Set `CONFIDENCE_TOKEN_KEY` as described in [Sealing the resolve token](#sealing-the-resolve-token-confidence_token_key): `resolveConfidence` throws without it.
+
+### 1. Register the provider once per server process
+
+```ts
+// app/confidence.server.ts (React Router) or src/confidence.server.ts (TanStack Start)
+import { OpenFeature } from '@openfeature/server-sdk';
+import { createConfidenceServerProvider } from '@spotify-confidence/openfeature-server-provider-local';
+
+let ready: Promise<void> | undefined;
+
+export function confidenceReady(): Promise<void> {
+  ready ??= OpenFeature.setProviderAndWait(
+    createConfidenceServerProvider({
+      flagClientSecret: process.env.CONFIDENCE_FLAG_CLIENT_SECRET!,
+      encryptionKey: process.env.CONFIDENCE_CLIENT_ENCRYPTION_KEY!,
+    }),
+  );
+  return ready;
+}
+```
+
+Create the provider once and reuse the promise. Calling `setProviderAndWait` with a new provider on every request downloads the flag module again each time, and can close a provider that a concurrent request is still using.
+
+### 2a. React Router
+
+Resolve in the root loader and wrap the outlet:
+
+```tsx
+// app/root.tsx
+import { resolveConfidence } from '@spotify-confidence/openfeature-server-provider-local/web';
+import { ConfidenceBundleProvider } from '@spotify-confidence/openfeature-server-provider-local/react-client';
+import { confidenceReady } from './confidence.server';
+import type { Route } from './+types/root';
+
+export async function loader({ request }: Route.LoaderArgs) {
+  await confidenceReady();
+  return { confidence: await resolveConfidence({ user_id: await getUserId(request) }) };
+}
+
+export default function App({ loaderData }: Route.ComponentProps) {
+  return (
+    <ConfidenceBundleProvider bundle={loaderData.confidence}>
+      <Outlet />
+    </ConfidenceBundleProvider>
+  );
+}
+```
+
+Mount the apply endpoint as an action, and **register it in `app/routes.ts`**: React Router only serves listed routes, and an unlisted endpoint answers 404.
+
+```ts
+// app/routes/api.confidence.apply.ts
+import { handleApplyRequest } from '@spotify-confidence/openfeature-server-provider-local/web';
+import { confidenceReady } from '~/confidence.server';
+import type { Route } from './+types/api.confidence.apply';
+
+export async function action({ request }: Route.ActionArgs) {
+  await confidenceReady();
+  return handleApplyRequest(request);
+}
+
+// app/routes.ts
+export default [
+  index('routes/home.tsx'),
+  route('api/confidence/apply', 'routes/api.confidence.apply.ts'),
+] satisfies RouteConfig;
+```
+
+### 2b. TanStack Start
+
+Resolve in a server function called from the root loader, and mount the apply endpoint as a server route:
+
+```tsx
+// src/routes/__root.tsx
+import { createServerFn } from '@tanstack/react-start';
+import { resolveConfidence } from '@spotify-confidence/openfeature-server-provider-local/web';
+import { ConfidenceBundleProvider } from '@spotify-confidence/openfeature-server-provider-local/react-client';
+
+const getConfidence = createServerFn({ method: 'GET' }).handler(async () => {
+  const { confidenceReady } = await import('../confidence.server');
+  await confidenceReady();
+  return resolveConfidence({ user_id: 'user-123' });
+});
+
+export const Route = createRootRoute({
+  loader: () => getConfidence(),
+  component: () => (
+    <ConfidenceBundleProvider bundle={Route.useLoaderData()}>
+      <Outlet />
+    </ConfidenceBundleProvider>
+  ),
+});
+
+// src/routes/api/confidence/apply.ts
+import { handleApplyRequest } from '@spotify-confidence/openfeature-server-provider-local/web';
+
+export const Route = createFileRoute('/api/confidence/apply')({
+  server: {
+    handlers: {
+      POST: async ({ request }) => {
+        const { confidenceReady } = await import('../../../confidence.server');
+        await confidenceReady();
+        return handleApplyRequest(request);
+      },
+    },
+  },
+});
+```
+
+### 3. Read flags with dot notation
+
+Confidence flag values are objects (see [Flag Structure](#flag-structure)). Read a property with dot notation, `useFlag('my-flag.enabled', false)`. Asking for the whole flag with a boolean default (`useFlag('my-flag', false)`) is a type mismatch: it returns the default **and logs no exposure**.
+
+### Behaviour to know
+
+- Exposure is logged once per flag per resolve. If your root loader runs again on navigation (React Router does; TanStack Start caches it), the new resolve logs exposure again for the flags you read.
+- `handleApplyRequest` answers 204 on success, 400 for a malformed body, a token it can't open or a flag name over 256 characters, 405 for other methods, 413 for bodies over 8 KB, and 503 when no Confidence provider is registered. A failure to log the exposure doesn't change the status: the provider logs it on the server.
+- Tested on Node. The provider compiles the flag module with `WebAssembly.compile` at runtime, which some edge runtimes forbid; edge runtimes are untested.
 
 ## Troubleshooting
 
@@ -501,9 +628,9 @@ const provider = createConfidenceServerProvider({
 await OpenFeature.setProviderAndWait(provider);
 ```
 
-### "useFlagDetails called without a ConfidenceProvider"
+### "useFlagDetails called without a parent ConfidenceBundleProvider (or ConfidenceProvider in the App Router)"
 
-This warning appears when `useFlag` or `useFlagDetails` is called outside of a `ConfidenceProvider`. Make sure your component tree is wrapped:
+This warning appears when `useFlag` or `useFlagDetails` is called outside of a provider: `ConfidenceProvider` in the App Router, `ConfidenceBundleProvider` elsewhere. Make sure your component tree is wrapped:
 
 ```tsx
 <ConfidenceProvider context={context}>
