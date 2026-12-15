@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.25.1](https://github.com/spotify/confidence-resolver/compare/openfeature-provider-js-v0.25.0...openfeature-provider-js-v0.25.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **react:** log exposure for a dot-path read of a flag without a value ([#762](https://github.com/spotify/confidence-resolver/issues/762)) ([2033667](https://github.com/spotify/confidence-resolver/commit/2033667fb27228d3f41e1dbb5b9dae39df5a503b))
+
 ## [0.25.0](https://github.com/spotify/confidence-resolver/compare/openfeature-provider-js-v0.24.2...openfeature-provider-js-v0.25.0) (2026-11-09)
 
 

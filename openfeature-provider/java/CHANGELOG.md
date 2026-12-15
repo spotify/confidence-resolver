@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.23.5](https://github.com/spotify/confidence-resolver/compare/openfeature-provider-java-v0.23.4...openfeature-provider-java-v0.23.5) (2026-12-15)
+
+
+### Bug Fixes
+
+* **java:** exclude gRPC native libraries from the shaded JAR ([#749](https://github.com/spotify/confidence-resolver/issues/749)) ([68f6e5d](https://github.com/spotify/confidence-resolver/commit/68f6e5dc838d50944ddb3ec8690f4cf27daf53b4))
+
 ## [0.23.4](https://github.com/spotify/confidence-resolver/compare/openfeature-provider-java-v0.23.3...openfeature-provider-java-v0.23.4) (2026-11-09)
 
 
