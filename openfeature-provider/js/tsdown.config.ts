@@ -73,6 +73,12 @@ export default defineConfig([
   },
   // Framework-agnostic server helpers (Web Request/Response): React Router, TanStack Start, ...
   {
+    entry: { vue: './src/vue/index.ts' },
+    platform: 'neutral',
+    ...reactBase,
+    external: [...(reactBase.external || []), 'vue'],
+  },
+  {
     entry: { web: './src/web.ts' },
     platform: 'neutral',
     // reactBase (not base) because it keeps @openfeature/server-sdk external: a bundled copy would
