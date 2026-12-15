@@ -24,15 +24,16 @@ run by the provider in a wasm runtime. The resolver itself lives in state-to-was
 
 ### WASM module profiles
 
-The Confidence CLI reads `module-profiles.json` from `main` to prewarm credentials. Look up an
-SDK by its exact `epx-insights` `SdkId` enum name in `sdks`, then follow `profile` to `profiles`.
+The Confidence CLI reads `module-profiles.json` at each SDK's release tag to prewarm credentials.
+Look up the exact `epx-insights` `SdkId` enum name in `sdks`, then follow `profile` to `profiles`.
 
 - When a provider changes its module profile, update its `sdks` entry in the same PR. Use the
   provider's profile constant, not an assumption about the language's threading model.
 - For a new profile, add its exact ID and a short host description to `profiles`. Reuse an
   existing profile when the ID matches.
-- For a new SDK, add its enum name, unique CLI alias and profile to `sdks`. Also register its
-  source path and constant name in `test_module_profiles.py`; the test only checks listed providers.
+- For a new SDK, add its enum name, unique CLI alias, profile and `tagPrefix` to `sdks`.
+  Use the Release Please component and tag separator followed by `v` (e.g. `openfeature-provider/go/v`).
+  Register its source path and constant name in `test_module_profiles.py`; only listed SDKs are checked.
 - Run `make test-module-profiles` to check for drift.
 
 ## Build & Run

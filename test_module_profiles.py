@@ -14,8 +14,15 @@ providers = {
 }
 
 manifest = json.loads(Path("module-profiles.json").read_text())
+packages = json.loads(Path("release-please-config.json").read_text())["packages"]
 for sdk, (path, constant) in providers.items():
-    expected = manifest["sdks"][sdk]["profile"]
+    entry = manifest["sdks"][sdk]
+    package = next(config for root, config in packages.items() if path.startswith(root + "/"))
+    prefix = package["component"] + package.get("tag-separator", "-") + "v"
+    if entry["tagPrefix"] != prefix:
+        raise SystemExit(f"{sdk}: manifest says {entry['tagPrefix']}, but Release Please uses {prefix}")
+
+    expected = entry["profile"]
     match = re.search(rf'''\b{constant}\s*=\s*["']([^"']+)["']''', Path(path).read_text())
     if not match:
         raise SystemExit(f"Cannot find {constant} in {path}")
