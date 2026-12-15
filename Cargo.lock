@@ -316,7 +316,7 @@ dependencies = [
 
 [[package]]
 name = "confidence-cloudflare-resolver"
-version = "0.19.0"
+version = "0.19.1"
 dependencies = [
  "arc-swap",
  "base64 0.22.1",
@@ -1404,14 +1404,14 @@ dependencies = [
 
 [[package]]
 name = "openfeature-provider-java"
-version = "0.23.4"
+version = "0.23.5"
 dependencies = [
  "rust-guest",
 ]
 
 [[package]]
 name = "openfeature-provider-js"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "rust-guest",
 ]
