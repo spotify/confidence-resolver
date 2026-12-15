@@ -34,14 +34,21 @@ export function ConfidenceClientProvider({
   apply,
   children,
 }: ConfidenceClientProviderProps): React.ReactElement {
-  const appliedFlags = useRef(new Set<string>());
+  // One set per resolve: a new resolveId (e.g. after the context changed) must log exposure again,
+  // even though the provider stays mounted across client-side navigation. A ref, not useMemo:
+  // React may drop memoized values, which would re-send exposures.
+  const applied = useRef({ resolveId: bundle.resolveId, flags: new Set<string>() });
+  if (applied.current.resolveId !== bundle.resolveId) {
+    applied.current = { resolveId: bundle.resolveId, flags: new Set<string>() };
+  }
 
   const filteredApply = useCallback<ApplyFn>(
     (flagName: string) => {
-      if (appliedFlags.current.has(flagName)) {
+      const { flags } = applied.current;
+      if (flags.has(flagName)) {
         return Promise.resolve();
       }
-      appliedFlags.current.add(flagName);
+      flags.add(flagName);
       return apply(flagName);
     },
     [apply],
