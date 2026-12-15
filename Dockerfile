@@ -275,9 +275,17 @@ COPY --from=openfeature-provider-js.test_e2e /src/openfeature-provider/js/packag
 COPY --from=confidence-cloudflare-resolver.test_e2e /src/confidence-cloudflare-resolver/package.json /markers/test-e2e-cloudflare-resolver
 
 # ==============================================================================
+# Check the CLI manifest against all providers
+# ==============================================================================
+FROM python:3.11-slim AS module-profiles.test
+WORKDIR /src
+RUN --mount=type=bind,target=/src python3 test_module_profiles.py && touch /passed
+
+# ==============================================================================
 # All - Build and validate everything (default target)
 # ==============================================================================
 FROM scratch AS all
+COPY --from=module-profiles.test /passed /markers/test-module-profiles
 COPY --from=openfeature-provider-go.test /src/openfeature-provider/go/go.mod /markers/test-openfeature-go
 COPY --from=openfeature-provider-go.lint /src/openfeature-provider/go/go.mod /markers/lint-openfeature-go
 COPY --from=openfeature-provider-java.build /src/openfeature-provider/java/pom.xml /markers/build-openfeature-java
