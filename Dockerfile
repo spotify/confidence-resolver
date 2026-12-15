@@ -836,13 +836,11 @@ RUN --mount=type=secret,id=confidence_client_secret \
 # ==============================================================================
 FROM openfeature-provider-java.build AS openfeature-provider-java.publish
 
-# Keep the imported signing key out of Docker layers.
-RUN --mount=type=tmpfs,target=/root/.gnupg \
-    --mount=type=secret,id=gpg_private_key,required=true \
-    --mount=type=secret,id=maven_settings,required=true \
-    --mount=type=secret,id=gpg_pass,env=MAVEN_GPG_PASSPHRASE,required=true \
-    chmod 700 /root/.gnupg && \
-    gpg --batch --import /run/secrets/gpg_private_key && \
+RUN --mount=type=secret,id=gpg_private_key \
+    gpg --batch --import /run/secrets/gpg_private_key
+
+RUN --mount=type=secret,id=maven_settings \
+    --mount=type=secret,id=gpg_pass,env=MAVEN_GPG_PASSPHRASE \
     mvn -q -s /run/secrets/maven_settings --batch-mode -DskipTests deploy
 
 # ==============================================================================
