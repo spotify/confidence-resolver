@@ -59,28 +59,37 @@ export async function register() {
 
 ### 2. Wrap your app with ConfidenceProvider
 
-In your layout or page (Server Component):
+In your layout or page (Server Component). Build the evaluation context from the request, and keep the code that reads the request inside `<Suspense>`:
 
 ```tsx
 // app/layout.tsx
+import { Suspense } from 'react';
+import { cookies } from 'next/headers';
 import { ConfidenceProvider } from '@spotify-confidence/openfeature-server-provider-local/react-server';
 
-export default async function RootLayout({ children }: { children: React.ReactNode }) {
+async function WithFlags({ children }: { children: React.ReactNode }) {
   // Get user context from session, cookies, etc.
-  const context = {
-    targetingKey: 'user-123',
-    country: 'US',
-  };
+  const userId = (await cookies()).get('uid')?.value ?? 'anonymous';
+  return <ConfidenceProvider context={{ targetingKey: userId, country: 'US' }}>{children}</ConfidenceProvider>;
+}
 
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html>
       <body>
-        <ConfidenceProvider context={context}>{children}</ConfidenceProvider>
+        <Suspense fallback={null}>
+          <WithFlags>{children}</WithFlags>
+        </Suspense>
       </body>
     </html>
   );
 }
 ```
+
+Flags must be resolved per request, never at build time:
+
+- **Read the request.** A layout that doesn't read cookies, headers or similar can be prerendered by `next build`. `instrumentation.ts` doesn't run during the build, so the page is rendered without a provider and every visitor gets the default values.
+- **Keep it inside `<Suspense>`.** With [`cacheComponents`](https://nextjs.org/docs/app/api-reference/config/next-config-js/cacheComponents) (on in Next.js 16's `create-next-app` template), reading cookies outside `<Suspense>` fails the build. Without `cacheComponents`, `<Suspense>` is optional. Put the boundary where a fallback makes sense for your app: around the whole tree as above, or lower down around only the parts that use flags.
 
 ### 3. Use flags in client components
 
