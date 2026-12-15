@@ -574,6 +574,14 @@
 
               <filters>
                 <filter>
+                  <artifact>io.grpc:grpc-netty-shaded</artifact>
+                  <excludes>
+                    <!-- Relocation leaves native filenames unchanged, so they can shadow the application's gRPC libraries. -->
+                    <exclude>META-INF/native/libio_grpc_*</exclude>
+                    <exclude>META-INF/native/io_grpc_*</exclude>
+                  </excludes>
+                </filter>
+                <filter>
                   <artifact>*:*</artifact>
                   <excludes>
                     <exclude>META-INF/*.SF</exclude>
