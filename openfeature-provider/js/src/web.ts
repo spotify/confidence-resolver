@@ -1,9 +1,12 @@
-import { applySealedToken } from './pages-router/common';
+import type { EvaluationContext } from '@openfeature/server-sdk';
+import { applySealedToken, type BackendOptions, type ConfidenceBackend } from './pages-router/common';
+import type { FlagBundle } from './pages-router/types';
 
 // Framework-agnostic server entry: Web-standard Request/Response only, no Next.js.
 // Works in React Router actions, TanStack Start server routes, Hono, Remix, etc.
 export { resolveConfidence } from './pages-router/common';
 export type { ConfidencePageProps } from './pages-router/types';
+export type { ConfidenceBackend } from './pages-router/common';
 
 // A real body is a sealed token (~0.5 KB) and a flag name.
 const MAX_BODY_BYTES = 8 * 1024;
@@ -35,9 +38,56 @@ async function readTextWithLimit(request: Request, limit: number): Promise<strin
   return new TextDecoder().decode(bytes);
 }
 
-export interface ApplyRequestOptions {
-  /** Use a non-default OpenFeature provider by name. */
-  providerName?: string;
+export type ApplyRequestOptions = BackendOptions;
+
+/**
+ * The parts of `ConfidenceClient` from `@spotify-confidence/sdk` that a backend needs (typed here,
+ * so this package doesn't depend on that one).
+ */
+export interface RemoteResolverClient {
+  resolve(
+    flagNames: string[],
+    context: Record<string, unknown>,
+    options?: { apply?: boolean; signal?: AbortSignal },
+  ): Promise<FlagBundle>;
+  apply(resolveToken: string, flagNames: string | string[]): Promise<unknown>;
+}
+
+export interface RemoteBackendOptions {
+  /** Keeps the apply call alive after the response is sent, e.g. `p => ctx.waitUntil(p)` on Workers. */
+  waitUntil?: (promise: Promise<unknown>) => void;
+  /** Resolve deadline in ms; on timeout the bundle is an error bundle and flags return defaults. Default 1000. */
+  resolveTimeoutMs?: number;
+}
+
+/**
+ * A backend on a remote resolver, for runtimes that can't run the local provider (Cloudflare
+ * Workers): the Confidence resolver Worker through a service binding, or the hosted resolver.
+ *
+ * @example Cloudflare Worker
+ * const client = new ConfidenceClient({ flagClientSecret: env.CONFIDENCE_CLIENT_SECRET, fetch: (...a) => env.CONFIDENCE.fetch(...a) });
+ * const backend = confidenceClientBackend(client, { waitUntil: p => ctx.waitUntil(p) });
+ * await resolveConfidence({ targetingKey: userId }, { backend });
+ */
+export function confidenceClientBackend(
+  client: RemoteResolverClient,
+  { waitUntil, resolveTimeoutMs = 1000 }: RemoteBackendOptions = {},
+): ConfidenceBackend {
+  return {
+    resolve: ({ targetingKey, ...rest }: EvaluationContext, flags) =>
+      client.resolve(
+        flags,
+        { targeting_key: targetingKey, ...rest },
+        {
+          apply: false,
+          signal: AbortSignal.timeout(resolveTimeoutMs),
+        },
+      ),
+    apply: (resolveToken, flagName) => {
+      const done = client.apply(resolveToken, flagName);
+      waitUntil?.(done);
+    },
+  };
 }
 
 /**
@@ -60,5 +110,5 @@ export async function handleApplyRequest(request: Request, opts: ApplyRequestOpt
   } catch {
     return new Response(null, { status: 400 });
   }
-  return new Response(null, { status: await applySealedToken(body, opts.providerName) });
+  return new Response(null, { status: await applySealedToken(body, opts) });
 }
