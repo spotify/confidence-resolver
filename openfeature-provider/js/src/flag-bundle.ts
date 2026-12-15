@@ -99,7 +99,10 @@ export function resolve<T extends JsonValue>(
 
   let value: FlagValue = flag.value;
   for (let i = 0; i < path.length; i++) {
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    // No value (e.g. a rollout's holdout group): same as a whole-flag read in evaluateAssignment,
+    // the default with the flag's reason and shouldApply, so the exposure is still logged.
+    if (value === null) break;
+    if (typeof value !== 'object' || Array.isArray(value)) {
       return {
         reason: 'ERROR',
         value: defaultValue,

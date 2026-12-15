@@ -216,6 +216,48 @@ describe('FlagBundle', () => {
       expect(enabled.value).toBe(true);
       expect(limit.value).toBe(10);
     });
+
+    describe('a flag without a value (e.g. a rollout holdout)', () => {
+      const bundleWith = (value: unknown) =>
+        FlagBundle.create({
+          resolveId: 'test',
+          resolveToken: new Uint8Array(),
+          resolvedFlags: [
+            {
+              flag: 'flags/my-flag',
+              variant: '',
+              value: value as never,
+              reason: ResolveReason.RESOLVE_REASON_MATCH,
+              shouldApply: true,
+              assignmentOrigin: 'flags/my-flag/rules/rollout',
+            },
+          ],
+        });
+
+      it('returns the default and keeps shouldApply for a dot path, like a whole-flag read', () => {
+        const bundle = bundleWith(undefined);
+
+        const dotPath = FlagBundle.resolve(bundle, 'my-flag.enabled', false);
+        const wholeFlag = FlagBundle.resolve(bundle, 'my-flag', { enabled: false });
+
+        expect(dotPath).toMatchObject({ value: false, reason: 'MATCH', shouldApply: true });
+        expect(dotPath.errorCode).toBeUndefined();
+        expect(wholeFlag).toMatchObject({ value: { enabled: false }, shouldApply: true });
+      });
+
+      it('returns the default and keeps shouldApply when a nested object is null', () => {
+        const result = FlagBundle.resolve(bundleWith({ config: null }), 'my-flag.config.enabled', false);
+
+        expect(result).toMatchObject({ value: false, reason: 'MATCH', shouldApply: true });
+        expect(result.errorCode).toBeUndefined();
+      });
+
+      it('still reports TYPE_MISMATCH without exposure when the path goes through a non-object', () => {
+        const result = FlagBundle.resolve(bundleWith({ config: 'on' }), 'my-flag.config.enabled', false);
+
+        expect(result).toMatchObject({ value: false, reason: 'ERROR', errorCode: 'TYPE_MISMATCH', shouldApply: false });
+      });
+    });
   });
 });
 
