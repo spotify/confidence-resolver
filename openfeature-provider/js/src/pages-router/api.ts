@@ -39,7 +39,7 @@ export function applyHandler(opts: ApplyHandlerOptions = {}): NextApiHandler {
 
     let openedToken: string;
     try {
-      openedToken = openResolveToken(body.resolveToken);
+      openedToken = await openResolveToken(body.resolveToken);
     } catch {
       res.status(400).end();
       return;

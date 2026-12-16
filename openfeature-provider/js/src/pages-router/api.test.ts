@@ -58,7 +58,7 @@ describe('applyHandler', () => {
 
   it('returns 503 when no Confidence provider is registered', async () => {
     const handler = applyHandler();
-    const sealed = sealResolveToken('opaque');
+    const sealed = await sealResolveToken('opaque');
     const { req, res, status } = makeReqRes('POST', { resolveToken: sealed, flagName: 'my-flag' });
     await handler(req, res);
     expect(status()).toBe(503);
@@ -82,7 +82,7 @@ describe('applyHandler', () => {
       metadata: { name: 'ConfidenceServerProviderLocal' },
       applyFlag,
     } as never);
-    const sealed = sealResolveToken(''); // FlagBundle.error() ships resolveToken: ''
+    const sealed = await sealResolveToken(''); // FlagBundle.error() ships resolveToken: ''
     const handler = applyHandler();
     const { req, res, status } = makeReqRes('POST', { resolveToken: sealed, flagName: 'my-flag' });
     await handler(req, res);
@@ -96,7 +96,7 @@ describe('applyHandler', () => {
       metadata: { name: 'ConfidenceServerProviderLocal' },
       applyFlag,
     } as never);
-    const sealed = sealResolveToken('the-real-token');
+    const sealed = await sealResolveToken('the-real-token');
     const handler = applyHandler();
     const { req, res, status } = makeReqRes('POST', { resolveToken: sealed, flagName: 'my-flag' });
     await handler(req, res);
