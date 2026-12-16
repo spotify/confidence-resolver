@@ -79,6 +79,12 @@ export default defineConfig([
     external: [...(reactBase.external || []), 'vue'],
   },
   {
+    entry: { svelte: './src/svelte/index.ts' },
+    platform: 'neutral',
+    ...reactBase,
+    external: [...(reactBase.external || []), 'svelte'],
+  },
+  {
     entry: { web: './src/web.ts' },
     platform: 'neutral',
     // reactBase (not base) because it keeps @openfeature/server-sdk external: a bundled copy would
