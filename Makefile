@@ -6,7 +6,12 @@ PROVIDERS := go java python js
 # Every directory make walks: the providers and the Cloudflare resolver.
 COMPONENTS := $(PROVIDERS:%=openfeature-provider/%) confidence-cloudflare-resolver
 
-.PHONY: build test test-e2e lint clean all
+.PHONY: build test test-module-profiles test-e2e lint clean all
+
+test: test-module-profiles
+
+test-module-profiles:
+	python3 test_module_profiles.py
 
 # Each provider's Makefile has these targets (see CLAUDE.md).
 build test test-e2e lint clean:

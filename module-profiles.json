@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "profiles": {
+    "OPENFEATURE_MT_1": { "description": "Multi-threaded host" },
+    "OPENFEATURE_ST_1": { "description": "Single-threaded host" }
+  },
+  "sdks": {
+    "SDK_ID_JAVA_LOCAL_PROVIDER": {
+      "alias": "java",
+      "profile": "OPENFEATURE_MT_1",
+      "tagPrefix": "openfeature-provider-java-v"
+    },
+    "SDK_ID_GO_LOCAL_PROVIDER": {
+      "alias": "go",
+      "profile": "OPENFEATURE_MT_1",
+      "tagPrefix": "openfeature-provider/go/v"
+    },
+    "SDK_ID_JS_LOCAL_SERVER_PROVIDER": {
+      "alias": "js",
+      "profile": "OPENFEATURE_ST_1",
+      "tagPrefix": "openfeature-provider-js-v"
+    },
+    "SDK_ID_PYTHON_LOCAL_PROVIDER": {
+      "alias": "python",
+      "profile": "OPENFEATURE_ST_1",
+      "tagPrefix": "openfeature-provider-python-v"
+    },
+    "SDK_ID_CLOUDFLARE_RESOLVER": {
+      "alias": "cloudflare",
+      "profile": "OPENFEATURE_ST_1",
+      "tagPrefix": "confidence-cloudflare-resolver-v"
+    }
+  }
+}

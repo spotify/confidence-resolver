@@ -51,6 +51,31 @@ Not on `next` yet: `track()` (event tracking), which will return through the fla
 Migrating a service from a `main` provider to its release candidate? See
 [openfeature-provider/MIGRATION.md](openfeature-provider/MIGRATION.md).
 
+## Prewarm a client credential
+
+The next release of `@spotify-confidence/cli` adds `prewarm`. Run it before the SDK first starts
+so state-to-wasm can build the credential's module ahead of time. Log in, list credentials, then
+replace `clients/abc/clientCredentials/xyz` with the credential name from the list:
+
+```bash
+confidence login
+confidence clients credentials list --client '<client name or id>'
+confidence clients credentials prewarm clients/abc/clientCredentials/xyz --sdk java --wait
+```
+
+- Choose SDKs with `--sdk java,go,js,python,cloudflare` or specify profiles directly with
+  `--module-profile OPENFEATURE_MT_1`. Both flags accept repeated or comma-separated values.
+- Omit both flags to get suggestions from the client's last seven days of resolve telemetry.
+  If the selection is unclear, the CLI prompts you. With `--json` or no TTY, it prints the
+  candidates and exits with code 2 instead of prompting.
+- Use `--dry-run` to preview profiles without registering them. `--wait` polls the CDN until
+  every selected module is published.
+
+The CLI reads `module-profiles.json` at the SDK release tag reported in telemetry, or the latest
+release (including RCs) for `--sdk`. If the tag lacks the manifest, it uses its bundled copy.
+Like an SDK after a CDN 404, the CLI uses the credential secret to call `POST /v1/profile:register`
+once per profile.
+
 ## Repository layout
 
 - `openfeature-provider/<lang>/`: the providers
