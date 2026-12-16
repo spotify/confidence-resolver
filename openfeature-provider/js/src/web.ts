@@ -44,12 +44,21 @@ export type ApplyRequestOptions = BackendOptions;
  * The parts of `ConfidenceClient` from `@spotify-confidence/sdk` that a backend needs (typed here,
  * so this package doesn't depend on that one).
  */
+// The SDK types errorCode as a string union with codes this package's enum lacks (e.g. TIMEOUT).
+type RemoteFlagBundle = Omit<FlagBundle, 'flags' | 'errorCode'> & {
+  errorCode?: string;
+  flags: Record<
+    string,
+    (Omit<NonNullable<FlagBundle['flags'][string]>, 'errorCode'> & { errorCode?: string }) | undefined
+  >;
+};
+
 export interface RemoteResolverClient {
   resolve(
     flagNames: string[],
     context: Record<string, unknown>,
     options?: { apply?: boolean; signal?: AbortSignal },
-  ): Promise<FlagBundle>;
+  ): Promise<RemoteFlagBundle>;
   apply(resolveToken: string, flagNames: string | string[]): Promise<unknown>;
 }
 
@@ -82,7 +91,7 @@ export function confidenceClientBackend(
           apply: false,
           signal: AbortSignal.timeout(resolveTimeoutMs),
         },
-      ),
+      ) as Promise<FlagBundle>, // unknown error codes pass through as strings
     apply: (resolveToken, flagName) => {
       const done = client.apply(resolveToken, flagName);
       waitUntil?.(done);
