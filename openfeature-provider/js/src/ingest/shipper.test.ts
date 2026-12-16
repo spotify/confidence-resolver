@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_INGEST_URL, Shipper } from './shipper';
+import { IngestFlagLogsRequest } from '../proto/confidence/flags/resolver/v1/internal_api';
+import { DEFAULT_FALLBACK_INGEST_URL, DEFAULT_INGEST_URL, Shipper } from './shipper';
 
 function newShipper(responses: (Response | Error | Promise<Response>)[], options: { maxPending?: number } = {}) {
   const calls: { url: string; headers: Headers; body: Uint8Array }[] = [];
@@ -60,6 +61,99 @@ describe('Shipper', () => {
     expect(calls).toHaveLength(3);
     expect(shipper.failedBatches()).toBe(1);
     expect(String(failures[0])).toMatch(/failed; dropping it/);
+  });
+
+  describe('with the Cloudflare ingestor fallback configured', () => {
+    /** Primary and fallback responses, each list served in order per destination. */
+    function newTwoDestShipper(primaryResponses: (Response | Error)[], fallbackResponses: (Response | Error)[]) {
+      const primaryCalls: { url: string; headers: Headers; body: Uint8Array }[] = [];
+      const fallbackCalls: { url: string; headers: Headers; body: Uint8Array }[] = [];
+      const failures: unknown[] = [];
+      const sleeps: number[] = [];
+      const shipper = new Shipper({
+        reportFailure: e => failures.push(e),
+        sleep: async ms => void sleeps.push(ms),
+        accountId: 'acc-1',
+        clientSecret: 's3cret',
+        fetch: async (input, init) => {
+          const call = {
+            url: String(input),
+            headers: new Headers(init?.headers),
+            body: init?.body as Uint8Array,
+          };
+          const isFallback = call.url === DEFAULT_FALLBACK_INGEST_URL;
+          (isFallback ? fallbackCalls : primaryCalls).push(call);
+          const source = isFallback ? fallbackResponses : primaryResponses;
+          const next = await (source.shift() ?? new Response(null));
+          if (next instanceof Error) throw next;
+          return next;
+        },
+      });
+      return { shipper, primaryCalls, fallbackCalls, failures, sleeps };
+    }
+
+    it('retries the fallback after the primary exhausts its retries', async () => {
+      const { shipper, primaryCalls, fallbackCalls, failures } = newTwoDestShipper(
+        [new Response(null, { status: 503 }), new Response(null, { status: 503 }), new Response(null, { status: 503 })],
+        [],
+      );
+      const batch = new Uint8Array([7, 8, 9]);
+      await shipper.send(batch, 'tok');
+      expect(primaryCalls).toHaveLength(3);
+      expect(fallbackCalls).toHaveLength(1);
+      expect(fallbackCalls[0]?.url).toBe(DEFAULT_FALLBACK_INGEST_URL);
+      expect(fallbackCalls[0]?.headers.get('Authorization')).toBe('ClientSecret s3cret');
+      const wrapped = IngestFlagLogsRequest.decode(fallbackCalls[0]?.body);
+      expect(wrapped.accountId).toBe('acc-1');
+      expect(wrapped.batch).toEqual(batch);
+      expect(failures).toEqual([]);
+    });
+
+    it('retries the fallback with the same backoff', async () => {
+      const { shipper, fallbackCalls, failures, sleeps } = newTwoDestShipper(
+        [new Response(null, { status: 503 }), new Response(null, { status: 503 }), new Response(null, { status: 503 })],
+        [new Response(null, { status: 503 }), new Response(null, { status: 503 })],
+      );
+      await shipper.send(new Uint8Array([1]), 't');
+      expect(fallbackCalls).toHaveLength(3);
+      expect(sleeps).toEqual([250, 1000, 250, 1000]);
+      expect(failures).toEqual([]);
+    });
+
+    it('falls back even when the primary rejects without a retryable status', async () => {
+      const { shipper, primaryCalls, fallbackCalls, failures } = newTwoDestShipper(
+        [new Response(null, { status: 401 })],
+        [],
+      );
+      await shipper.send(new Uint8Array([1]), 't');
+      expect(primaryCalls).toHaveLength(1);
+      expect(fallbackCalls).toHaveLength(1);
+      expect(failures).toEqual([]);
+    });
+
+    it('counts a batch once when both destinations fail', async () => {
+      const { shipper, primaryCalls, fallbackCalls, failures } = newTwoDestShipper(
+        [new Response(null, { status: 503 }), new Response(null, { status: 503 }), new Response(null, { status: 503 })],
+        [new Response(null, { status: 503 }), new Response(null, { status: 503 }), new Response(null, { status: 503 })],
+      );
+      await shipper.send(new Uint8Array([1]), 't');
+      expect(primaryCalls).toHaveLength(3);
+      expect(fallbackCalls).toHaveLength(3);
+      expect(shipper.failedBatches()).toBe(1);
+      expect(failures).toHaveLength(1);
+    });
+  });
+
+  it('does not fall back without accountId and clientSecret', async () => {
+    const { shipper, calls, failures } = newShipper([
+      new Response(null, { status: 503 }),
+      new Response(null, { status: 503 }),
+      new Response(null, { status: 503 }),
+    ]);
+    await shipper.send(new Uint8Array([1]), 't');
+    expect(calls).toHaveLength(3);
+    expect(shipper.failedBatches()).toBe(1);
+    expect(failures).toHaveLength(1);
   });
 
   it('does not retry other statuses', async () => {

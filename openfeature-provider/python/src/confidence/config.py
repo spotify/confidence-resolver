@@ -36,6 +36,10 @@ class ProviderConfig:
     http_client: Optional[httpx.Client] = None
     # Defaults to logging.getLogger("confidence").
     logger: Optional[logging.Logger] = None
+    # Enables the Cloudflare ingestor fallback for flag logs: when the primary ingestion endpoint
+    # fails after retries, batches are re-wrapped with the account id and retried against the
+    # Cloudflare ingestor (authenticated with the client secret). None disables the fallback.
+    account_id: Optional[str] = None
 
     # Test-only overrides.
     _cdn_url: Optional[str] = None

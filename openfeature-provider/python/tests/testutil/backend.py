@@ -7,17 +7,26 @@ from dataclasses import dataclass
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from confidence.proto.confidence.flags.resolver.v1 import internal_api_pb2
 from confidence.proto.confidence.flags.wasm.v1 import api_pb2, client_module_pb2
 
 SECRET = "test-secret"
 CDN_URL = "http://cdn.test"
 REGISTER_URL = "http://register.test/v1/profile:register"
 INGEST_URL = "http://ingest.test/v1/flagLogs:write"
+FALLBACK_URL = "http://fallback.test/v1/flagLogs:ingest"
 
 
 @dataclass
 class Batch:
     token: str
+    body: bytes
+
+
+@dataclass
+class FallbackBatch:
+    auth: str
+    account_id: str
     body: bytes
 
 
@@ -33,6 +42,8 @@ class Backend:
         self._if_none_match: list[str] = []
         self._batches: list[Batch] = []
         self._ingest_statuses: list[int] = []
+        self._fallback_batches: list[FallbackBatch] = []
+        self._fallback_statuses: list[int] = []
         self.registrations = 0
         # When set, CDN requests wait on it (up to 10 s) before answering.
         self.cdn_gate: threading.Event | None = None
@@ -60,6 +71,15 @@ class Backend:
         """Answers the next ingest requests with these statuses, then 200."""
         with self._lock:
             self._ingest_statuses = list(statuses)
+
+    def fail_fallback(self, *statuses: int) -> None:
+        """Answers the next Cloudflare ingestor requests with these statuses, then 200."""
+        with self._lock:
+            self._fallback_statuses = list(statuses)
+
+    def fallback_batches(self) -> list[FallbackBatch]:
+        with self._lock:
+            return list(self._fallback_batches)
 
     def if_none_match(self) -> list[str]:
         with self._lock:
@@ -89,6 +109,20 @@ class Backend:
                     return httpx.Response(self._ingest_statuses.pop(0))
                 token = request.headers.get("Authorization", "").removeprefix("Bearer ")
                 self._batches.append(Batch(token, request.content))
+            return httpx.Response(200)
+        if host == "fallback.test":
+            with self._lock:
+                if self._fallback_statuses:
+                    return httpx.Response(self._fallback_statuses.pop(0))
+                wrapped = internal_api_pb2.IngestFlagLogsRequest()
+                wrapped.ParseFromString(request.content)
+                self._fallback_batches.append(
+                    FallbackBatch(
+                        request.headers.get("Authorization", ""),
+                        wrapped.account_id,
+                        wrapped.batch,
+                    )
+                )
             return httpx.Response(200)
         if host == "cdn.test" and path.startswith("/modules/"):
             gate = self.cdn_gate

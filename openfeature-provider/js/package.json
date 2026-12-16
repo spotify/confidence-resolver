@@ -49,7 +49,7 @@
     "format:check": "prettier --config prettier.config.cjs -c .",
     "test": "vitest",
     "typecheck": "tsc --noEmit",
-    "proto:gen": "rm -rf src/proto && mkdir -p src/proto && protoc --plugin=node_modules/.bin/protoc-gen-ts_proto --ts_proto_opt useOptionals=messages --ts_proto_opt esModuleInterop=true --ts_proto_opt forceLong=bigint --ts_proto_out src/proto -I../proto ../proto/confidence/flags/wasm/v1/api.proto ../proto/confidence/flags/wasm/v1/client_module.proto ../proto/confidence/flags/resolver/v1/api.proto"
+    "proto:gen": "rm -rf src/proto && mkdir -p src/proto && protoc --plugin=node_modules/.bin/protoc-gen-ts_proto --ts_proto_opt useOptionals=messages --ts_proto_opt esModuleInterop=true --ts_proto_opt forceLong=bigint --ts_proto_out src/proto -I../proto ../proto/confidence/flags/wasm/v1/api.proto ../proto/confidence/flags/wasm/v1/client_module.proto ../proto/confidence/flags/resolver/v1/api.proto ../proto/confidence/flags/resolver/v1/internal_api.proto"
   },
   "dependencies": {
     "@bufbuild/protobuf": "^2.9.0"
