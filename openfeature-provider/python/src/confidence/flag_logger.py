@@ -7,6 +7,7 @@ to the Confidence backend via gRPC or HTTP.
 import json
 import logging
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import List, Optional, Protocol, runtime_checkable
 
@@ -31,6 +32,16 @@ GRPC_TARGET = "edge-grpc.spotify.com:443"
 CLOUDFLARE_INGEST_URL = (
     "https://epx-flags-logs.experimentation-platform.workers.dev/v1/flagLogs:ingest"
 )
+
+# The Cloudflare ingest gets the same retry budget as the gRPC edge path.
+INGEST_MAX_ATTEMPTS = 3
+INGEST_BASE_BACKOFF_SECONDS = 0.2
+INGEST_ATTEMPT_TIMEOUT = 5.0
+
+
+class _RetryableIngestError(Exception):
+    """Marks an ingest failure a retry might fix: transport problems and 429/5xx answers."""
+
 
 _RETRY_SERVICE_CONFIG = json.dumps(
     {
@@ -405,34 +416,28 @@ class MultiDestinationFlagLogger:
     def _send_with_failover(
         self, request: internal_api_pb2.WriteFlagLogsRequest
     ) -> bool:
-        """Send to the primary destination, falling back to the secondary.
+        """Send with a fixed delivery policy: Spotify Edge first, then Cloudflare.
 
-        Returns:
-            ``True`` when some destination accepted the request, ``False`` when
-            every attempt failed.
+        The CDN state's log destinations do not change this order. Returns
+        ``True`` when some destination accepted the request, ``False`` when
+        every attempt failed.
         """
-        dests = self._destinations or [LOG_DESTINATION_SPOTIFY_EDGE]
-        primary = dests[0]
         delivered = False
         try:
-            self._send_to_destination(primary, request)
+            self._send_to_destination(LOG_DESTINATION_SPOTIFY_EDGE, request)
             delivered = True
         except Exception as e:
-            if len(dests) > 1:
-                fallback = dests[1]
+            logger.warning(
+                "Primary flag log destination failed (%s), trying fallback", e
+            )
+            try:
+                self._send_to_destination(LOG_DESTINATION_CLOUDFLARE, request)
+                delivered = True
+            except Exception as fallback_error:
                 logger.warning(
-                    "Primary flag log destination failed (%s), trying fallback", e
+                    "Fallback flag log destination also failed: %s",
+                    fallback_error,
                 )
-                try:
-                    self._send_to_destination(fallback, request)
-                    delivered = True
-                except Exception as fallback_error:
-                    logger.warning(
-                        "Fallback flag log destination also failed: %s",
-                        fallback_error,
-                    )
-                    self._record_failure()
-            else:
                 self._record_failure()
         finally:
             self._record_attempt()
@@ -457,14 +462,39 @@ class MultiDestinationFlagLogger:
         ingest.account_id = self._account_id
         ingest.batch.CopyFrom(request)
         body = ingest.SerializeToString()
-        response = self._http_client.post(
-            CLOUDFLARE_INGEST_URL,
-            content=body,
-            headers={
-                "Authorization": f"ClientSecret {self._client_secret}",
-                "Content-Type": "application/protobuf",
-            },
-        )
+        last: Exception | None = None
+        for attempt in range(INGEST_MAX_ATTEMPTS):
+            if attempt:
+                time.sleep(INGEST_BASE_BACKOFF_SECONDS * (2 ** (attempt - 1)))
+            try:
+                self._post_to_cloudflare(body)
+                return
+            except _RetryableIngestError as e:
+                last = e
+        raise RuntimeError(
+            f"Cloudflare ingest failed after {INGEST_MAX_ATTEMPTS} attempts"
+        ) from last
+
+    def _post_to_cloudflare(self, body: bytes) -> None:
+        try:
+            response = self._http_client.post(
+                CLOUDFLARE_INGEST_URL,
+                content=body,
+                headers={
+                    "Authorization": f"ClientSecret {self._client_secret}",
+                    "Content-Type": "application/protobuf",
+                },
+                timeout=INGEST_ATTEMPT_TIMEOUT,
+            )
+        except httpx.HTTPError as e:
+            # Transport problems (DNS, connect, TLS) may succeed on a retry.
+            raise _RetryableIngestError(
+                f"Cloudflare ingest transport error: {type(e).__name__}"
+            ) from e
+        if response.status_code == 429 or response.status_code >= 500:
+            raise _RetryableIngestError(
+                f"Cloudflare ingest returned HTTP {response.status_code}"
+            )
         if response.status_code >= 400:
             raise RuntimeError(
                 f"Cloudflare ingest returned HTTP {response.status_code}"

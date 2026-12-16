@@ -45,15 +45,6 @@ impl From<i32> for LogDestination {
     }
 }
 
-pub fn parse_log_destinations(raw: &[i32]) -> Vec<LogDestination> {
-    let parsed: Vec<LogDestination> = raw.iter().map(|&v| LogDestination::from(v)).collect();
-    if parsed.is_empty() {
-        vec![LogDestination::Edge]
-    } else {
-        parsed
-    }
-}
-
 /// State fetcher that retrieves resolver state from the CDN.
 pub struct StateFetcher {
     client: ClientWithMiddleware,
@@ -97,7 +88,7 @@ impl StateFetcher {
     ///
     /// Returns `None` if the state has not changed (304 Not Modified).
     /// Returns `Some((state, account_id))` if new state was fetched.
-    pub async fn fetch(&self) -> Result<Option<(ResolverState, String, Vec<LogDestination>)>> {
+    pub async fn fetch(&self) -> Result<Option<(ResolverState, String)>> {
         let mut request = self.client.get(&self.cdn_url);
 
         // Add If-None-Match header if we have an ETag
@@ -142,8 +133,7 @@ impl StateFetcher {
             .map_err(|e| Error::StateParse(format!("Failed to create ResolverState: {:?}", e)))?;
 
         *self.etag.write().await = new_etag;
-        let destinations = parse_log_destinations(&request.log_destinations);
-        Ok(Some((state, request.account, destinations)))
+        Ok(Some((state, request.account)))
     }
 
     /// Decrypt AES-256-GCM encrypted state (Tink NO_PREFIX format).
@@ -177,7 +167,6 @@ impl StateFetcher {
 pub struct SharedState {
     state: ArcSwapOption<ResolverState>,
     pub account_id: Arc<RwLock<Option<String>>>,
-    pub log_destinations: Arc<RwLock<Vec<LogDestination>>>,
     pub(crate) terminal_error: SyncRwLock<Option<String>>,
 }
 
@@ -187,23 +176,15 @@ impl SharedState {
         Self {
             state: ArcSwapOption::empty(),
             account_id: Arc::new(RwLock::new(None)),
-            log_destinations: Arc::new(RwLock::new(vec![LogDestination::Edge])),
             terminal_error: SyncRwLock::new(None),
         }
     }
 
-    /// Update the state, account ID, and log destinations.
-    pub async fn update(
-        &self,
-        state: ResolverState,
-        account_id: String,
-        destinations: Vec<LogDestination>,
-    ) {
+    /// Update the state and account ID.
+    pub async fn update(&self, state: ResolverState, account_id: String) {
         self.state.store(Some(Arc::new(state)));
         let mut id = self.account_id.write().await;
         *id = Some(account_id);
-        let mut dests = self.log_destinations.write().await;
-        *dests = destinations;
     }
 
     /// Get the current state, if available.
@@ -214,11 +195,6 @@ impl SharedState {
     /// Get the current account ID, if available.
     pub async fn account_id(&self) -> Option<String> {
         self.account_id.read().await.clone()
-    }
-
-    /// Get the current log destinations.
-    pub async fn log_destinations(&self) -> Vec<LogDestination> {
-        self.log_destinations.read().await.clone()
     }
 
     /// Check if state is initialized.
@@ -294,9 +270,7 @@ mod tests {
         assert!(!shared_state.is_initialized());
 
         let (state, account_id) = create_minimal_state();
-        shared_state
-            .update(state, account_id.clone(), vec![LogDestination::Edge])
-            .await;
+        shared_state.update(state, account_id.clone()).await;
 
         assert!(shared_state.is_initialized());
         assert!(shared_state.get().is_some());
@@ -308,9 +282,7 @@ mod tests {
         let shared_state = SharedState::new();
 
         let (state, account_id) = create_state_with_flag();
-        shared_state
-            .update(state, account_id, vec![LogDestination::Edge])
-            .await;
+        shared_state.update(state, account_id).await;
 
         let retrieved_state = shared_state.get().unwrap();
         assert_eq!(retrieved_state.flags.len(), 1);
@@ -323,16 +295,12 @@ mod tests {
 
         // First update with minimal state
         let (state1, account_id1) = create_minimal_state();
-        shared_state
-            .update(state1, account_id1, vec![LogDestination::Edge])
-            .await;
+        shared_state.update(state1, account_id1).await;
         assert_eq!(shared_state.get().unwrap().flags.len(), 0);
 
         // Second update with state containing a flag
         let (state2, account_id2) = create_state_with_flag();
-        shared_state
-            .update(state2, account_id2, vec![LogDestination::Edge])
-            .await;
+        shared_state.update(state2, account_id2).await;
         assert_eq!(shared_state.get().unwrap().flags.len(), 1);
     }
 
@@ -346,42 +314,11 @@ mod tests {
         // After update, account ID is set
         let (state, _) = create_minimal_state();
         shared_state
-            .update(
-                state,
-                "custom-account-id".to_string(),
-                vec![LogDestination::Edge],
-            )
+            .update(state, "custom-account-id".to_string())
             .await;
         assert_eq!(
             shared_state.account_id().await,
             Some("custom-account-id".to_string())
-        );
-    }
-
-    #[test]
-    fn test_parse_log_destinations_empty_defaults_to_edge() {
-        let result = parse_log_destinations(&[]);
-        assert_eq!(result, vec![LogDestination::Edge]);
-    }
-
-    #[test]
-    fn test_parse_log_destinations_edge() {
-        let result = parse_log_destinations(&[1]);
-        assert_eq!(result, vec![LogDestination::Edge]);
-    }
-
-    #[test]
-    fn test_parse_log_destinations_cloudflare() {
-        let result = parse_log_destinations(&[2]);
-        assert_eq!(result, vec![LogDestination::Cloudflare]);
-    }
-
-    #[test]
-    fn test_parse_log_destinations_multiple() {
-        let result = parse_log_destinations(&[2, 1]);
-        assert_eq!(
-            result,
-            vec![LogDestination::Cloudflare, LogDestination::Edge]
         );
     }
 
@@ -422,11 +359,6 @@ mod tests {
         let decoded = ClientResolverState::decode(Bytes::from(encoded)).unwrap();
         assert_eq!(decoded.account, "acct");
         assert!(decoded.log_destinations.is_empty());
-        // parse_log_destinations should then default to Edge
-        assert_eq!(
-            parse_log_destinations(&decoded.log_destinations),
-            vec![LogDestination::Edge]
-        );
     }
 
     #[test]

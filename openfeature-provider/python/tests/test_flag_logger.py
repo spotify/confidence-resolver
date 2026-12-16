@@ -4,11 +4,19 @@ import time
 import threading
 from unittest.mock import MagicMock, patch
 
+import grpc
+import httpx
+
 from confidence.flag_logger import (
     FlagLogger,
     GrpcFlagLogger,
+    MultiDestinationFlagLogger,
     NoOpFlagLogger,
     GRPC_TARGET,
+)
+from confidence.proto.confidence.flags.admin.v1.resolver_pb2 import (
+    LOG_DESTINATION_CLOUDFLARE,
+    LOG_DESTINATION_SPOTIFY_EDGE,
 )
 from confidence.proto.confidence.flags.resolver.v1 import internal_api_pb2
 
@@ -647,3 +655,128 @@ class TestNoOpFlagLogger:
             logger.write(f"data {i}".encode())
 
         logger.shutdown()
+
+
+class TestMultiDestinationFlagLoggerEdgeFirst:
+    """The delivery policy is fixed: Spotify Edge first, Cloudflare ingestor as fallback."""
+
+    def _logger(self, http_client, edge_behavior, destinations):
+        mock_channel = MagicMock()
+        mock_stub = MagicMock()
+        responses = iter(edge_behavior)
+
+        def edge_call(*a, **k):
+            behavior = next(responses)
+            if isinstance(behavior, Exception):
+                raise behavior
+            return behavior
+
+        mock_stub.ClientWriteFlagLogs = MagicMock(side_effect=edge_call)
+        stub_path = (
+            "confidence.flag_logger.internal_api_pb2_grpc.InternalFlagLoggerServiceStub"
+        )
+        patcher = patch(stub_path, return_value=mock_stub)
+        patcher.start()
+        logger = MultiDestinationFlagLogger(
+            client_secret="test-secret",
+            account_id="test-account",
+            log_destinations=destinations,
+            grpc_channel=mock_channel,
+            http_client=http_client,
+        )
+        return logger, patcher, mock_stub
+
+    @staticmethod
+    def _request() -> bytes:
+        request = internal_api_pb2.WriteFlagLogsRequest()
+        request.flag_assigned.add()
+        return request.SerializeToString()
+
+    def test_edge_first_even_when_state_prefers_cloudflare(self) -> None:
+        seen: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(str(request.url))
+            return httpx.Response(200)
+
+        logger, patcher, stub = self._logger(
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            [internal_api_pb2.WriteFlagLogsResponse()],
+            [LOG_DESTINATION_CLOUDFLARE],  # the state prefers Cloudflare
+        )
+        try:
+            with patch("confidence.flag_logger.INGEST_BASE_BACKOFF_SECONDS", 0.001):
+                future = logger.write(self._request())
+                assert future is not None and future.result(5) is True
+            assert stub.ClientWriteFlagLogs.call_count == 1
+            assert seen == []  # the fallback is only tried when the primary fails
+        finally:
+            logger.shutdown()
+            patcher.stop()
+
+    def test_falls_back_to_cloudflare_when_edge_fails(self) -> None:
+        seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(request)
+            return httpx.Response(200)
+
+        logger, patcher, _stub = self._logger(
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            [grpc.RpcError("edge down")],
+            [LOG_DESTINATION_SPOTIFY_EDGE, LOG_DESTINATION_CLOUDFLARE],
+        )
+        try:
+            with patch("confidence.flag_logger.INGEST_BASE_BACKOFF_SECONDS", 0.001):
+                future = logger.write(self._request())
+                assert future.result(5) is True
+            assert len(seen) == 1
+            assert seen[0].headers["Authorization"] == "ClientSecret test-secret"
+            body = internal_api_pb2.IngestFlagLogsRequest.FromString(seen[0].content)
+            assert body.account_id == "test-account"
+        finally:
+            logger.shutdown()
+            patcher.stop()
+
+    def test_cloudflare_retries_then_succeeds(self) -> None:
+        statuses = iter([503, 503])
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return httpx.Response(next(statuses, 200))
+
+        logger, patcher, _stub = self._logger(
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            [grpc.RpcError("edge down")],
+            [LOG_DESTINATION_SPOTIFY_EDGE, LOG_DESTINATION_CLOUDFLARE],
+        )
+        try:
+            with patch("confidence.flag_logger.INGEST_BASE_BACKOFF_SECONDS", 0.001):
+                future = logger.write(self._request())
+                assert future.result(10) is True
+            assert len(calls) == 3
+        finally:
+            logger.shutdown()
+            patcher.stop()
+
+    def test_both_destinations_fail_counts_once(self) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return httpx.Response(503)
+
+        logger, patcher, _stub = self._logger(
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            [grpc.RpcError("edge down")],
+            [LOG_DESTINATION_SPOTIFY_EDGE, LOG_DESTINATION_CLOUDFLARE],
+        )
+        try:
+            with patch("confidence.flag_logger.INGEST_BASE_BACKOFF_SECONDS", 0.001):
+                future = logger.write(self._request())
+                assert future.result(10) is False
+            assert len(calls) == 3  # the fallback got its full retry budget
+        finally:
+            logger.shutdown()
+            patcher.stop()
