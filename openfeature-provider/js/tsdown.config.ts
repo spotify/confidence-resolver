@@ -79,7 +79,8 @@ export default defineConfig([
     external: [...(reactBase.external || []), 'vue'],
   },
   {
-    entry: { svelte: './src/svelte/index.ts' },
+    // Keeps the .svelte.js name so the app's Svelte compiler compiles the runes in it.
+    entry: { 'svelte.svelte': './src/svelte/index.svelte.ts' },
     platform: 'neutral',
     ...reactBase,
     external: [...(reactBase.external || []), 'svelte'],

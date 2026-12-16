@@ -4,7 +4,7 @@
 // Plain .ts (no runes) so it ships uncompiled: reactivity comes from the getter reading the caller's state.
 
 import type { FlagValue } from '@openfeature/core';
-import { getContext, hasContext, onMount, setContext } from 'svelte';
+import { getContext, hasContext, setContext, untrack } from 'svelte';
 import type FlagBundle from '../flag-bundle';
 import * as FlagBundles from '../flag-bundle';
 import { ErrorCode, type ResolutionDetails } from '../types';
@@ -66,7 +66,10 @@ export interface FlagDetails<T extends FlagValue> {
 
 const warnedFlags = new Set<string>();
 
-/** The flag's value (dot notation reads a property) as `.value`. Exposure is logged when the component mounts. */
+/**
+ * The flag's value (dot notation reads a property) as `.value`. Exposure is logged when the component mounts.
+ * Call it at the top level of a component's script, like any Svelte context function.
+ */
 export function useFlag<T extends FlagValue>(flagKey: string, defaultValue: T): { readonly value: T } {
   const flag = useFlagDetails(flagKey, defaultValue);
   return {
@@ -96,27 +99,20 @@ export function useFlagDetails<T extends FlagValue>(
   const doExpose = () => exposeFlag(evaluate(), ctx?.apply);
 
   const autoExpose = options?.expose !== false;
-  let mounted = false;
-  let exposedResolveId: string | undefined;
-  const exposeIfNewResolve = () => {
-    const resolveId = ctx?.bundle()?.resolveId;
-    if (resolveId === exposedResolveId) return;
-    exposedResolveId = resolveId;
-    doExpose();
-  };
   if (autoExpose) {
-    // onMount runs in the browser only, so server rendering never logs exposure.
-    onMount(() => {
-      mounted = true;
-      exposeIfNewResolve();
+    let exposedResolveId: string | undefined;
+    // Effects run in the browser only, so server rendering never logs exposure. Re-runs when a new
+    // resolve arrives (e.g. after invalidateAll), whether or not anything reads the flag again.
+    $effect(() => {
+      const resolveId = ctx?.bundle()?.resolveId;
+      if (resolveId === exposedResolveId) return;
+      exposedResolveId = resolveId;
+      untrack(doExpose);
     });
   }
 
   return {
     get details() {
-      // A bundle from a new resolve while mounted (e.g. after invalidateAll) re-renders this read,
-      // so exposure is logged again here without needing an $effect.
-      if (autoExpose && mounted) exposeIfNewResolve();
       const { flagName: _flagName, ...resolution } = evaluate();
       return { flagKey, ...resolution };
     },
