@@ -463,15 +463,22 @@ if [ -z "$FORCE_DEPLOY" ] && [ -n "$PREV_ETAG" ]; then
     esac
 fi
 
+# test-slice: begin if-none-match
 if [ -n "$PREV_ETAG" ]; then
     if [ -z "$FORCE_DEPLOY" ]; then
-        EXTRA_HEADER+=("-H" "If-None-Match: $PREV_ETAG")
-        echo "Using If-None-Match: $PREV_ETAG"
+        # The etag must be sent in its quoted entity-tag form (RFC 9110): the
+        # state CDN answers 200 to a bare value, which re-downloads and
+        # redeploys on every scheduled run instead of skipping unchanged
+        # state.
+        EXTRA_HEADER+=("-H" "If-None-Match: \"$PREV_ETAG\"")
+        echo "Using If-None-Match: \"$PREV_ETAG\""
     else
         echo "⚠️ FORCE_DEPLOY is set; ignoring existing ETag"
     fi
 fi
+# test-slice: end if-none-match
 
+# test-slice: begin state-fetch
 TMP_HEADER=$(mktemp)
 HTTP_STATUS=$(curl -sS -w "%{http_code}" -D "$TMP_HEADER" -o "$RESPONSE_FILE" ${EXTRA_HEADER[@]+"${EXTRA_HEADER[@]}"} "$CONFIDENCE_RESOLVER_STATE_URL")
 
@@ -496,6 +503,7 @@ if [ "$HTTP_STATUS" = "304" ] && [ -z "${FORCE_DEPLOY:-}" ]; then
     fi
     rm -f "$TMP_HEADER"
     exit 0
+# test-slice: end state-fetch
 elif [ "$HTTP_STATUS" = "200" ]; then
     echo "✅ Download of resolver state successful"
     # Extract etag and normalize
