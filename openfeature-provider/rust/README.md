@@ -176,33 +176,37 @@ match details {
 }
 ```
 
-### Telling a default apart from a failure
+### Resolving with a default value
 
-The OpenFeature Rust provider trait takes no default value, so a flag that resolves
-without a variant is also returned as `Err`. `no_variant_reason` returns the reason for
-those errors and `None` for a failure, which lets you log failures only:
+The OpenFeature Rust provider trait takes no default value, so through the client a flag
+that resolves without a variant is returned as `Err`, the same as a failure.
+
+`ConfidenceProvider` also has `resolve_*_value_or` methods that take the flag key, a default
+value and the evaluation context, as the OpenFeature specification defines provider
+resolution. Call them on a provider you hold yourself.
 
 ```rust
-use open_feature::EvaluationReason;
-use spotify_confidence_openfeature_provider_local::no_variant_reason;
+let mut provider = ConfidenceProvider::new(options)?;
+provider.init().await?;
 
-let enabled = match client
-    .get_bool_value("my-flag.enabled", Some(&context), None)
+match provider
+    .resolve_bool_value_or("my-flag.enabled", false, &context)
     .await
 {
-    Ok(value) => value,
-    Err(error) => {
-        match no_variant_reason(&error) {
-            // No targeting rule matched this context.
-            Some(EvaluationReason::Default) => {}
-            // The flag is archived.
-            Some(EvaluationReason::Disabled) => {}
-            _ => eprintln!("Flag evaluation error: {:?}", error),
-        }
-        false
-    }
-};
+    Ok(details) => println!("Value: {} Reason: {:?}", details.value, details.reason),
+    Err(e) => eprintln!("Flag evaluation error: {:?}", e),
+}
 ```
+
+| Outcome | Result |
+|---------|--------|
+| A rule matched | `Ok` with the flag value, the variant and reason `TargetingMatch` |
+| No targeting rule matched | `Ok` with the default value and reason `Default` |
+| The property is null in the assigned variant | `Ok` with the default value, the variant and reason `TargetingMatch` |
+| The flag or the path does not exist | `Err` with `FlagNotFound` |
+| The value has another type | `Err` with `TypeMismatch` |
+| The provider is not ready | `Err` with `ProviderNotReady` |
+| Any other failure | `Err` with `General` |
 
 ## Configuration
 

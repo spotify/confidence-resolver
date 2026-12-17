@@ -544,6 +544,132 @@ impl ConfidenceProvider {
         })
     }
 
+    /// Resolve a boolean flag, returning `default_value` when no variant is assigned.
+    ///
+    /// The returned reason is `Default` when no targeting rule matched. An error is returned
+    /// for failures only.
+    pub async fn resolve_bool_value_or(
+        &self,
+        flag_key: &str,
+        default_value: bool,
+        evaluation_context: &EvaluationContext,
+    ) -> EvaluationResult<ResolutionDetails<bool>> {
+        self.resolve_value_or(flag_key, default_value, evaluation_context, |value| {
+            extract_scalar(value, extract_bool_value, "Value is not a boolean")
+        })
+        .await
+    }
+
+    /// Resolve an integer flag, returning `default_value` when no variant is assigned.
+    pub async fn resolve_int_value_or(
+        &self,
+        flag_key: &str,
+        default_value: i64,
+        evaluation_context: &EvaluationContext,
+    ) -> EvaluationResult<ResolutionDetails<i64>> {
+        self.resolve_value_or(flag_key, default_value, evaluation_context, |value| {
+            extract_scalar(
+                value,
+                |value| extract_number_value(value).map(|number| number as i64),
+                "Value is not a number",
+            )
+        })
+        .await
+    }
+
+    /// Resolve a float flag, returning `default_value` when no variant is assigned.
+    pub async fn resolve_float_value_or(
+        &self,
+        flag_key: &str,
+        default_value: f64,
+        evaluation_context: &EvaluationContext,
+    ) -> EvaluationResult<ResolutionDetails<f64>> {
+        self.resolve_value_or(flag_key, default_value, evaluation_context, |value| {
+            extract_scalar(value, extract_number_value, "Value is not a number")
+        })
+        .await
+    }
+
+    /// Resolve a string flag, returning `default_value` when no variant is assigned.
+    pub async fn resolve_string_value_or(
+        &self,
+        flag_key: &str,
+        default_value: String,
+        evaluation_context: &EvaluationContext,
+    ) -> EvaluationResult<ResolutionDetails<String>> {
+        self.resolve_value_or(flag_key, default_value, evaluation_context, |value| {
+            extract_scalar(value, extract_string_value, "Value is not a string")
+        })
+        .await
+    }
+
+    /// Resolve a struct flag, returning `default_value` when no variant is assigned.
+    pub async fn resolve_struct_value_or(
+        &self,
+        flag_key: &str,
+        default_value: StructValue,
+        evaluation_context: &EvaluationContext,
+    ) -> EvaluationResult<ResolutionDetails<StructValue>> {
+        self.resolve_value_or(flag_key, default_value, evaluation_context, |value| {
+            Ok(value.as_ref().map(proto_struct_to_openfeature))
+        })
+        .await
+    }
+
+    async fn resolve_value_or<T>(
+        &self,
+        flag_key: &str,
+        default_value: T,
+        evaluation_context: &EvaluationContext,
+        extract: impl FnOnce(&Option<Struct>) -> EvaluationResult<Option<T>>,
+    ) -> EvaluationResult<ResolutionDetails<T>> {
+        let start = Instant::now();
+        let result = match self.resolve_flag(flag_key, evaluation_context).await {
+            Ok(r) => r,
+            Err(e) => {
+                do_register_resolve(ResolveReason::Error, start);
+                return Err(e);
+            }
+        };
+
+        if result.variant.is_none() {
+            do_register_resolve(result.resolve_reason, start);
+            return match result.reason {
+                EvaluationReason::Default | EvaluationReason::Disabled => Ok(ResolutionDetails {
+                    value: default_value,
+                    variant: None,
+                    reason: Some(result.reason),
+                    flag_metadata: None,
+                }),
+                _ if result.resolve_reason == ResolveReason::FlagNotFound => {
+                    Err(flag_not_found_error(format!("Flag '{flag_key}' not found")))
+                }
+                _ => Err(no_variant_matched_error(&result.reason)),
+            };
+        }
+
+        if result.value.is_none() {
+            do_register_resolve(ResolveReason::FlagNotFound, start);
+            return Err(flag_not_found_error(format!("No value at '{flag_key}'")));
+        }
+
+        match extract(&result.value) {
+            Ok(value) => {
+                do_register_resolve(result.resolve_reason, start);
+                Ok(ResolutionDetails {
+                    value: value.unwrap_or(default_value),
+                    variant: result.variant,
+                    reason: Some(result.reason),
+                    flag_metadata: None,
+                })
+            }
+            Err(e) => {
+                do_register_resolve(ResolveReason::TypeMismatch, start);
+                Err(e)
+            }
+        }
+    }
+
     /// Read materializations from the store, converting MaterializationRecord to/from store types.
     async fn read_materializations(
         &self,
@@ -853,8 +979,8 @@ fn null_value_error() -> EvaluationError {
 /// This allows the caller to use their own default via `.unwrap_or(default)`.
 fn no_variant_matched_error(reason: &EvaluationReason) -> EvaluationError {
     let message = match reason {
-        EvaluationReason::Default => NO_TARGETING_RULE_MATCHED,
-        EvaluationReason::Disabled => FLAG_DISABLED,
+        EvaluationReason::Default => "No targeting rule matched",
+        EvaluationReason::Disabled => "Flag is disabled",
         _ => "No variant assigned",
     };
     EvaluationError::builder()
@@ -863,25 +989,28 @@ fn no_variant_matched_error(reason: &EvaluationReason) -> EvaluationError {
         .build()
 }
 
-const NO_TARGETING_RULE_MATCHED: &str = "No targeting rule matched";
-const FLAG_DISABLED: &str = "Flag is disabled";
+fn flag_not_found_error(message: String) -> EvaluationError {
+    EvaluationError::builder()
+        .code(EvaluationErrorCode::FlagNotFound)
+        .message(message)
+        .build()
+}
 
-/// The reason behind an evaluation error that is not a failure.
-///
-/// The OpenFeature Rust provider trait takes no default value, so a flag that resolves
-/// without a variant is returned as an error for the caller to replace with its default.
-/// This returns `Default` when no targeting rule matched and `Disabled` when the flag is
-/// archived. Any other error is a failure and returns `None`.
-pub fn no_variant_reason(error: &EvaluationError) -> Option<EvaluationReason> {
-    match &error.code {
-        EvaluationErrorCode::General(message) if message == NO_TARGETING_RULE_MATCHED => {
-            Some(EvaluationReason::Default)
-        }
-        EvaluationErrorCode::General(message) if message == FLAG_DISABLED => {
-            Some(EvaluationReason::Disabled)
-        }
-        _ => None,
+/// Extract a scalar, with `None` for a null property so the caller's default applies.
+fn extract_scalar<T>(
+    value: &Option<Struct>,
+    extract: impl FnOnce(&Option<Struct>) -> Option<T>,
+    type_mismatch: &str,
+) -> EvaluationResult<Option<T>> {
+    if is_null_value(value) {
+        return Ok(None);
     }
+    extract(value).map(Some).ok_or_else(|| {
+        EvaluationError::builder()
+            .code(EvaluationErrorCode::TypeMismatch)
+            .message(type_mismatch)
+            .build()
+    })
 }
 
 fn parse_flag_path(flag_key: &str) -> (&str, Option<String>) {
@@ -1927,33 +2056,6 @@ mod tests {
         assert_eq!(error.message, Some("No variant assigned".to_string()));
     }
 
-    // ==================== no_variant_reason tests ====================
-
-    #[test]
-    fn test_no_variant_reason_no_targeting_rule_matched() {
-        let error = no_variant_matched_error(&EvaluationReason::Default);
-        assert_eq!(no_variant_reason(&error), Some(EvaluationReason::Default));
-    }
-
-    #[test]
-    fn test_no_variant_reason_flag_disabled() {
-        let error = no_variant_matched_error(&EvaluationReason::Disabled);
-        assert_eq!(no_variant_reason(&error), Some(EvaluationReason::Disabled));
-    }
-
-    #[test]
-    fn test_no_variant_reason_is_none_for_failures() {
-        let no_variant_assigned = no_variant_matched_error(&EvaluationReason::Error);
-        assert_eq!(no_variant_reason(&no_variant_assigned), None);
-        assert_eq!(no_variant_reason(&null_value_error()), None);
-
-        let type_mismatch = EvaluationError::builder()
-            .code(EvaluationErrorCode::TypeMismatch)
-            .message("Value is not a boolean")
-            .build();
-        assert_eq!(no_variant_reason(&type_mismatch), None);
-    }
-
     // ==================== Provider resolve error tests ====================
     // Tests that verify provider returns errors when no variant matches,
     // allowing callers to use their own defaults via .unwrap_or()
@@ -2068,6 +2170,119 @@ mod tests {
             .map(|r| r.value)
             .unwrap_or_else(|_| "my-default".to_string()); // Caller's default
         assert_eq!(string_value, "my-default", "Should use caller's default");
+    }
+
+    // ==================== Provider resolve with default tests ====================
+
+    async fn setup_provider_with_state(
+        (state, account_id): (confidence_resolver::ResolverState, String),
+    ) -> ConfidenceProvider {
+        let options = ProviderOptions::new(crate::test_utils::TEST_CLIENT_SECRET, "00".repeat(32));
+        let provider = ConfidenceProvider::new(options).expect("Failed to create provider");
+        provider
+            .state
+            .update(state, account_id, vec![crate::state::LogDestination::Edge])
+            .await;
+        provider
+    }
+
+    #[tokio::test]
+    async fn test_resolve_or_returns_value_on_match() {
+        let provider = setup_provider_with_state(crate::test_utils::create_state_with_flag()).await;
+        let ctx = EvaluationContext::default().with_targeting_key("test-user");
+
+        let details = provider
+            .resolve_string_value_or("test-flag.message", "fallback".to_string(), &ctx)
+            .await
+            .unwrap();
+
+        assert!(details.value.starts_with("Feature is"));
+        assert!(details.variant.is_some());
+        assert_eq!(details.reason, Some(EvaluationReason::TargetingMatch));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_or_returns_default_when_no_rule_matches() {
+        let provider =
+            setup_provider_with_state(crate::test_utils::create_state_with_unmatched_flag()).await;
+        let ctx = EvaluationContext::default().with_targeting_key("test-user");
+
+        let details = provider
+            .resolve_bool_value_or("test-flag.enabled", true, &ctx)
+            .await
+            .unwrap();
+
+        assert!(details.value);
+        assert_eq!(details.variant, None);
+        assert_eq!(details.reason, Some(EvaluationReason::Default));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_or_returns_struct_on_match() {
+        let provider = setup_provider_with_state(crate::test_utils::create_state_with_flag()).await;
+        let ctx = EvaluationContext::default().with_targeting_key("test-user");
+
+        let details = provider
+            .resolve_struct_value_or("test-flag", StructValue::default(), &ctx)
+            .await
+            .unwrap();
+
+        assert!(details.value.fields.contains_key("enabled"));
+        assert_eq!(details.reason, Some(EvaluationReason::TargetingMatch));
+    }
+
+    #[tokio::test]
+    async fn test_resolve_or_returns_error_when_flag_not_found() {
+        let provider = setup_provider_with_minimal_state().await;
+        let ctx = EvaluationContext::default().with_targeting_key("test-user");
+
+        let error = provider
+            .resolve_bool_value_or("nonexistent-flag", true, &ctx)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, EvaluationErrorCode::FlagNotFound);
+    }
+
+    #[tokio::test]
+    async fn test_resolve_or_returns_error_when_path_not_found() {
+        let provider = setup_provider_with_state(crate::test_utils::create_state_with_flag()).await;
+        let ctx = EvaluationContext::default().with_targeting_key("test-user");
+
+        let error = provider
+            .resolve_bool_value_or("test-flag.missing", true, &ctx)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, EvaluationErrorCode::FlagNotFound);
+    }
+
+    #[tokio::test]
+    async fn test_resolve_or_returns_error_on_type_mismatch() {
+        let provider = setup_provider_with_state(crate::test_utils::create_state_with_flag()).await;
+        let ctx = EvaluationContext::default().with_targeting_key("test-user");
+
+        let error = provider
+            .resolve_float_value_or("test-flag.message", 1.5, &ctx)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, EvaluationErrorCode::TypeMismatch);
+    }
+
+    #[test]
+    fn test_extract_scalar_null_uses_default() {
+        let mut fields = HashMap::new();
+        fields.insert(
+            "enabled".to_string(),
+            ProtoValue {
+                kind: Some(value::Kind::NullValue(0)),
+            },
+        );
+
+        let extracted = extract_scalar(&Some(Struct { fields }), extract_bool_value, "unused");
+
+        assert_eq!(extracted.unwrap(), None);
     }
 
     #[test]
