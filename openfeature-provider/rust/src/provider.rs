@@ -548,26 +548,26 @@ impl ConfidenceProvider {
     ///
     /// The returned reason is `Default` when no targeting rule matched. An error is returned
     /// for failures only.
-    pub async fn resolve_bool_value_or(
+    pub async fn resolve_bool_value(
         &self,
         flag_key: &str,
         default_value: bool,
         evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<bool>> {
-        self.resolve_value_or(flag_key, default_value, evaluation_context, |value| {
+        self.resolve_value(flag_key, default_value, evaluation_context, |value| {
             extract_scalar(value, extract_bool_value, "Value is not a boolean")
         })
         .await
     }
 
     /// Resolve an integer flag, returning `default_value` when no variant is assigned.
-    pub async fn resolve_int_value_or(
+    pub async fn resolve_int_value(
         &self,
         flag_key: &str,
         default_value: i64,
         evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<i64>> {
-        self.resolve_value_or(flag_key, default_value, evaluation_context, |value| {
+        self.resolve_value(flag_key, default_value, evaluation_context, |value| {
             extract_scalar(
                 value,
                 |value| extract_number_value(value).map(|number| number as i64),
@@ -578,45 +578,45 @@ impl ConfidenceProvider {
     }
 
     /// Resolve a float flag, returning `default_value` when no variant is assigned.
-    pub async fn resolve_float_value_or(
+    pub async fn resolve_float_value(
         &self,
         flag_key: &str,
         default_value: f64,
         evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<f64>> {
-        self.resolve_value_or(flag_key, default_value, evaluation_context, |value| {
+        self.resolve_value(flag_key, default_value, evaluation_context, |value| {
             extract_scalar(value, extract_number_value, "Value is not a number")
         })
         .await
     }
 
     /// Resolve a string flag, returning `default_value` when no variant is assigned.
-    pub async fn resolve_string_value_or(
+    pub async fn resolve_string_value(
         &self,
         flag_key: &str,
         default_value: String,
         evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<String>> {
-        self.resolve_value_or(flag_key, default_value, evaluation_context, |value| {
+        self.resolve_value(flag_key, default_value, evaluation_context, |value| {
             extract_scalar(value, extract_string_value, "Value is not a string")
         })
         .await
     }
 
     /// Resolve a struct flag, returning `default_value` when no variant is assigned.
-    pub async fn resolve_struct_value_or(
+    pub async fn resolve_struct_value(
         &self,
         flag_key: &str,
         default_value: StructValue,
         evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<StructValue>> {
-        self.resolve_value_or(flag_key, default_value, evaluation_context, |value| {
+        self.resolve_value(flag_key, default_value, evaluation_context, |value| {
             Ok(value.as_ref().map(proto_struct_to_openfeature))
         })
         .await
     }
 
-    async fn resolve_value_or<T>(
+    async fn resolve_value<T>(
         &self,
         flag_key: &str,
         default_value: T,
@@ -1766,7 +1766,8 @@ mod tests {
         let _ = RESOLVE_LOGGER.checkpoint();
 
         let ctx = EvaluationContext::default().with_targeting_key("user-1");
-        let result = provider.resolve_bool_value("test-flag.enabled", &ctx).await;
+        let result =
+            FeatureProvider::resolve_bool_value(&provider, "test-flag.enabled", &ctx).await;
         assert!(
             result.is_ok(),
             "expected successful resolve: {:?}",
@@ -1841,9 +1842,9 @@ mod tests {
 
         assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(provider.status(), ProviderStatus::NotReady);
-        let result = provider
-            .resolve_bool_value("flag", &EvaluationContext::default())
-            .await;
+        let result =
+            FeatureProvider::resolve_bool_value(&provider, "flag", &EvaluationContext::default())
+                .await;
         assert_eq!(
             result.as_ref().unwrap_err().code,
             EvaluationErrorCode::ProviderNotReady
@@ -2083,7 +2084,7 @@ mod tests {
         let provider = setup_provider_with_minimal_state().await;
 
         let ctx = EvaluationContext::default().with_targeting_key("test-user");
-        let result = provider.resolve_bool_value("nonexistent-flag", &ctx).await;
+        let result = FeatureProvider::resolve_bool_value(&provider, "nonexistent-flag", &ctx).await;
 
         // Should return an error, allowing caller to use .unwrap_or(default)
         assert!(result.is_err(), "Expected error when flag not found");
@@ -2096,7 +2097,7 @@ mod tests {
         let provider = setup_provider_with_minimal_state().await;
 
         let ctx = EvaluationContext::default().with_targeting_key("test-user");
-        let result = provider.resolve_int_value("nonexistent-flag", &ctx).await;
+        let result = FeatureProvider::resolve_int_value(&provider, "nonexistent-flag", &ctx).await;
 
         assert!(result.is_err(), "Expected error when flag not found");
     }
@@ -2108,7 +2109,8 @@ mod tests {
         let provider = setup_provider_with_minimal_state().await;
 
         let ctx = EvaluationContext::default().with_targeting_key("test-user");
-        let result = provider.resolve_float_value("nonexistent-flag", &ctx).await;
+        let result =
+            FeatureProvider::resolve_float_value(&provider, "nonexistent-flag", &ctx).await;
 
         assert!(result.is_err(), "Expected error when flag not found");
     }
@@ -2120,9 +2122,8 @@ mod tests {
         let provider = setup_provider_with_minimal_state().await;
 
         let ctx = EvaluationContext::default().with_targeting_key("test-user");
-        let result = provider
-            .resolve_string_value("nonexistent-flag", &ctx)
-            .await;
+        let result =
+            FeatureProvider::resolve_string_value(&provider, "nonexistent-flag", &ctx).await;
 
         assert!(result.is_err(), "Expected error when flag not found");
     }
@@ -2134,9 +2135,8 @@ mod tests {
         let provider = setup_provider_with_minimal_state().await;
 
         let ctx = EvaluationContext::default().with_targeting_key("test-user");
-        let result = provider
-            .resolve_struct_value("nonexistent-flag", &ctx)
-            .await;
+        let result =
+            FeatureProvider::resolve_struct_value(&provider, "nonexistent-flag", &ctx).await;
 
         assert!(result.is_err(), "Expected error when flag not found");
     }
@@ -2150,25 +2150,23 @@ mod tests {
         let ctx = EvaluationContext::default().with_targeting_key("test-user");
 
         // Demonstrate the intended usage pattern: caller provides their own default
-        let bool_value = provider
-            .resolve_bool_value("nonexistent-flag", &ctx)
+        let bool_value = FeatureProvider::resolve_bool_value(&provider, "nonexistent-flag", &ctx)
             .await
             .map(|r| r.value)
             .unwrap_or(true); // Caller's default
         assert!(bool_value, "Should use caller's default of true");
 
-        let int_value = provider
-            .resolve_int_value("nonexistent-flag", &ctx)
+        let int_value = FeatureProvider::resolve_int_value(&provider, "nonexistent-flag", &ctx)
             .await
             .map(|r| r.value)
             .unwrap_or(42); // Caller's default
         assert_eq!(int_value, 42, "Should use caller's default of 42");
 
-        let string_value = provider
-            .resolve_string_value("nonexistent-flag", &ctx)
-            .await
-            .map(|r| r.value)
-            .unwrap_or_else(|_| "my-default".to_string()); // Caller's default
+        let string_value =
+            FeatureProvider::resolve_string_value(&provider, "nonexistent-flag", &ctx)
+                .await
+                .map(|r| r.value)
+                .unwrap_or_else(|_| "my-default".to_string()); // Caller's default
         assert_eq!(string_value, "my-default", "Should use caller's default");
     }
 
@@ -2187,12 +2185,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resolve_or_returns_value_on_match() {
+    async fn test_resolve_with_default_returns_value_on_match() {
         let provider = setup_provider_with_state(crate::test_utils::create_state_with_flag()).await;
         let ctx = EvaluationContext::default().with_targeting_key("test-user");
 
         let details = provider
-            .resolve_string_value_or("test-flag.message", "fallback".to_string(), &ctx)
+            .resolve_string_value("test-flag.message", "fallback".to_string(), &ctx)
             .await
             .unwrap();
 
@@ -2202,13 +2200,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resolve_or_returns_default_when_no_rule_matches() {
+    async fn test_resolve_with_default_returns_default_when_no_rule_matches() {
         let provider =
             setup_provider_with_state(crate::test_utils::create_state_with_unmatched_flag()).await;
         let ctx = EvaluationContext::default().with_targeting_key("test-user");
 
         let details = provider
-            .resolve_bool_value_or("test-flag.enabled", true, &ctx)
+            .resolve_bool_value("test-flag.enabled", true, &ctx)
             .await
             .unwrap();
 
@@ -2218,12 +2216,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resolve_or_returns_struct_on_match() {
+    async fn test_resolve_with_default_returns_struct_on_match() {
         let provider = setup_provider_with_state(crate::test_utils::create_state_with_flag()).await;
         let ctx = EvaluationContext::default().with_targeting_key("test-user");
 
         let details = provider
-            .resolve_struct_value_or("test-flag", StructValue::default(), &ctx)
+            .resolve_struct_value("test-flag", StructValue::default(), &ctx)
             .await
             .unwrap();
 
@@ -2232,12 +2230,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resolve_or_returns_error_when_flag_not_found() {
+    async fn test_resolve_with_default_returns_error_when_flag_not_found() {
         let provider = setup_provider_with_minimal_state().await;
         let ctx = EvaluationContext::default().with_targeting_key("test-user");
 
         let error = provider
-            .resolve_bool_value_or("nonexistent-flag", true, &ctx)
+            .resolve_bool_value("nonexistent-flag", true, &ctx)
             .await
             .unwrap_err();
 
@@ -2245,12 +2243,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resolve_or_returns_error_when_path_not_found() {
+    async fn test_resolve_with_default_returns_error_when_path_not_found() {
         let provider = setup_provider_with_state(crate::test_utils::create_state_with_flag()).await;
         let ctx = EvaluationContext::default().with_targeting_key("test-user");
 
         let error = provider
-            .resolve_bool_value_or("test-flag.missing", true, &ctx)
+            .resolve_bool_value("test-flag.missing", true, &ctx)
             .await
             .unwrap_err();
 
@@ -2258,12 +2256,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_resolve_or_returns_error_on_type_mismatch() {
+    async fn test_resolve_with_default_returns_error_on_type_mismatch() {
         let provider = setup_provider_with_state(crate::test_utils::create_state_with_flag()).await;
         let ctx = EvaluationContext::default().with_targeting_key("test-user");
 
         let error = provider
-            .resolve_float_value_or("test-flag.message", 1.5, &ctx)
+            .resolve_float_value("test-flag.message", 1.5, &ctx)
             .await
             .unwrap_err();
 
