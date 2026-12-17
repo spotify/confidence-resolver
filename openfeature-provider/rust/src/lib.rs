@@ -18,7 +18,9 @@ pub mod test_utils;
 
 pub use error::{Error, Result};
 pub use materialization::{MaterializationStore, ReadOpType, ReadResultType, WriteOp};
-pub use provider::{ConfidenceProvider, MaterializationStoreConfig, ProviderOptions};
+pub use provider::{
+    no_variant_reason, ConfidenceProvider, MaterializationStoreConfig, ProviderOptions,
+};
 pub use version::VERSION;
 
 // Re-export commonly used types from open-feature

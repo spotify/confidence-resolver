@@ -853,14 +853,35 @@ fn null_value_error() -> EvaluationError {
 /// This allows the caller to use their own default via `.unwrap_or(default)`.
 fn no_variant_matched_error(reason: &EvaluationReason) -> EvaluationError {
     let message = match reason {
-        EvaluationReason::Default => "No targeting rule matched",
-        EvaluationReason::Disabled => "Flag is disabled",
+        EvaluationReason::Default => NO_TARGETING_RULE_MATCHED,
+        EvaluationReason::Disabled => FLAG_DISABLED,
         _ => "No variant assigned",
     };
     EvaluationError::builder()
         .code(EvaluationErrorCode::General(message.to_string()))
         .message(message)
         .build()
+}
+
+const NO_TARGETING_RULE_MATCHED: &str = "No targeting rule matched";
+const FLAG_DISABLED: &str = "Flag is disabled";
+
+/// The reason behind an evaluation error that is not a failure.
+///
+/// The OpenFeature Rust provider trait takes no default value, so a flag that resolves
+/// without a variant is returned as an error for the caller to replace with its default.
+/// This returns `Default` when no targeting rule matched and `Disabled` when the flag is
+/// archived. Any other error is a failure and returns `None`.
+pub fn no_variant_reason(error: &EvaluationError) -> Option<EvaluationReason> {
+    match &error.code {
+        EvaluationErrorCode::General(message) if message == NO_TARGETING_RULE_MATCHED => {
+            Some(EvaluationReason::Default)
+        }
+        EvaluationErrorCode::General(message) if message == FLAG_DISABLED => {
+            Some(EvaluationReason::Disabled)
+        }
+        _ => None,
+    }
 }
 
 fn parse_flag_path(flag_key: &str) -> (&str, Option<String>) {
@@ -1904,6 +1925,33 @@ mod tests {
     fn test_no_variant_matched_error_other_reason() {
         let error = no_variant_matched_error(&EvaluationReason::Unknown);
         assert_eq!(error.message, Some("No variant assigned".to_string()));
+    }
+
+    // ==================== no_variant_reason tests ====================
+
+    #[test]
+    fn test_no_variant_reason_no_targeting_rule_matched() {
+        let error = no_variant_matched_error(&EvaluationReason::Default);
+        assert_eq!(no_variant_reason(&error), Some(EvaluationReason::Default));
+    }
+
+    #[test]
+    fn test_no_variant_reason_flag_disabled() {
+        let error = no_variant_matched_error(&EvaluationReason::Disabled);
+        assert_eq!(no_variant_reason(&error), Some(EvaluationReason::Disabled));
+    }
+
+    #[test]
+    fn test_no_variant_reason_is_none_for_failures() {
+        let no_variant_assigned = no_variant_matched_error(&EvaluationReason::Error);
+        assert_eq!(no_variant_reason(&no_variant_assigned), None);
+        assert_eq!(no_variant_reason(&null_value_error()), None);
+
+        let type_mismatch = EvaluationError::builder()
+            .code(EvaluationErrorCode::TypeMismatch)
+            .message("Value is not a boolean")
+            .build();
+        assert_eq!(no_variant_reason(&type_mismatch), None);
     }
 
     // ==================== Provider resolve error tests ====================

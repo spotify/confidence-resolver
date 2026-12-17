@@ -176,6 +176,34 @@ match details {
 }
 ```
 
+### Telling a default apart from a failure
+
+The OpenFeature Rust provider trait takes no default value, so a flag that resolves
+without a variant is also returned as `Err`. `no_variant_reason` returns the reason for
+those errors and `None` for a failure, which lets you log failures only:
+
+```rust
+use open_feature::EvaluationReason;
+use spotify_confidence_openfeature_provider_local::no_variant_reason;
+
+let enabled = match client
+    .get_bool_value("my-flag.enabled", Some(&context), None)
+    .await
+{
+    Ok(value) => value,
+    Err(error) => {
+        match no_variant_reason(&error) {
+            // No targeting rule matched this context.
+            Some(EvaluationReason::Default) => {}
+            // The flag is archived.
+            Some(EvaluationReason::Disabled) => {}
+            _ => eprintln!("Flag evaluation error: {:?}", error),
+        }
+        false
+    }
+};
+```
+
 ## Configuration
 
 ### ProviderOptions
