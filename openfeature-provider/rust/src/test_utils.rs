@@ -71,6 +71,15 @@ pub fn create_minimal_state() -> (ResolverStateRuntime, String) {
 ///
 /// This is useful for testing basic flag resolution.
 pub fn create_state_with_flag() -> (ResolverStateRuntime, String) {
+    create_state_with_rule(true)
+}
+
+/// Create a resolver state with a flag whose only rule is disabled, so no rule matches.
+pub fn create_state_with_unmatched_flag() -> (ResolverStateRuntime, String) {
+    create_state_with_rule(false)
+}
+
+fn create_state_with_rule(rule_enabled: bool) -> (ResolverStateRuntime, String) {
     let segment_name = "segments/always-true";
 
     // Create flag with two variants
@@ -131,7 +140,7 @@ pub fn create_state_with_flag() -> (ResolverStateRuntime, String) {
                 name: format!("{}/rules/default", flag_name),
                 segment: segment_name.to_string(),
                 targeting_key_selector: "targeting_key".to_string(),
-                enabled: true,
+                enabled: rule_enabled,
                 assignment_spec: Some(flag::rule::AssignmentSpec {
                     bucket_count: 2,
                     assignments: vec![
