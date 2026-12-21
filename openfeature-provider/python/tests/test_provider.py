@@ -1,5 +1,6 @@
 import dataclasses
 import logging
+from types import MappingProxyType
 import threading
 
 import pytest
@@ -209,10 +210,17 @@ async def test_async_evaluations(provider):
 def test_track_delivers_events_with_the_flag_logs(backend):
     p = make_provider(backend)
     p.initialize(EvaluationContext())
+    # Read-only mappings and non-list sequences (range) are valid OpenFeature tracking values;
+    # they must convert, not drop the event.
     p.track(
         "purchased",
         EvaluationContext("user-1", {"email": "user@example.com"}),
-        TrackingEventDetails(9.99, {"sku": "abc"}),
+        TrackingEventDetails(
+            9.99,
+            MappingProxyType(
+                {"sku": "abc", "counts": range(3), "nested": MappingProxyType({"a": 1})}
+            ),
+        ),
     )
     # An explicit 0 stays a value; a value-less event goes out without one.
     p.track("seen-page", EvaluationContext("user-2"), TrackingEventDetails(0))
@@ -228,15 +236,23 @@ def test_track_delivers_events_with_the_flag_logs(backend):
     assert event.event_definition == "eventDefinitions/purchased"
     assert event.payload.fields["value"].number_value == 9.99
     assert event.payload.fields["sku"].string_value == "abc"
+    assert [
+        v.number_value for v in event.payload.fields["counts"].list_value.values
+    ] == [0, 1, 2]
+    assert event.payload.fields["nested"].struct_value.fields["a"].number_value == 1
     assert event.event_time.seconds > 0  # the module stamps its current time
 
     second = records[1]
     assert second.context.fields["targeting_key"].string_value == "user-2"
-    assert second.events[0].payload.fields["value"].number_value == 0
+    # WhichOneof first: indexing a missing map key would yield an empty Value whose
+    # number_value is 0, and the assertion would pass even with the value dropped.
+    value_field = second.events[0].payload.fields["value"]
+    assert value_field.WhichOneof("kind") == "number_value"
+    assert value_field.number_value == 0
 
     third = records[2]
     assert third.events[0].event_definition == "eventDefinitions/background-tick"
-    assert "value" not in third.events[0].payload.fields
+    assert third.events[0].payload.fields["value"].WhichOneof("kind") is None
 
 
 def test_track_failure_is_logged_not_raised(provider, caplog):
