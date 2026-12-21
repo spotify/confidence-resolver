@@ -608,7 +608,7 @@ Confidence flag values are objects (see [Flag Structure](#flag-structure)). Read
 
 - Exposure is logged once per flag per resolve. If your root loader runs again on navigation (React Router does; TanStack Start caches it), the new resolve logs exposure again for the flags you read.
 - `handleApplyRequest` answers 204 on success, 400 for a malformed body, a token it can't open or a flag name over 256 characters, 405 for other methods, 413 for bodies over 8 KB, and 503 when no Confidence provider is registered. A failure to log the exposure doesn't change the status: the provider logs it on the server.
-- Tested on Node. The provider compiles the flag module with `WebAssembly.compile` at runtime, which some edge runtimes forbid; edge runtimes are untested.
+- Tested on Node. The provider compiles the flag module with `WebAssembly.compile` at runtime, which some edge runtimes forbid. On Cloudflare Workers, pass a `backend` instead (see [Cloudflare Workers](./README-VUE.md#cloudflare-workers); the same option works here).
 
 ## Troubleshooting
 
