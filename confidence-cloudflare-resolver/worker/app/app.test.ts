@@ -193,6 +193,36 @@ describe('app', () => {
     expect(res.status).toBe(401);
   });
 
+  it('rejects a non-array events field with 400, not a silent no-op', async () => {
+    const { call, resolver, logs } = await newApp();
+    // fromJSON would coerce this to an empty events list, which the module treats as success.
+    const res = await call('POST', '/v1/events:track', {
+      clientSecret: 'test-secret',
+      events: { eventName: 'purchased' },
+    });
+    expect(res.status).toBe(400);
+    resolver.flushLogs({ waitUntil: () => {} });
+    expect(logs).toHaveLength(0);
+  });
+
+  it('answers 400 for an invalid event and 413 for an oversized request', async () => {
+    const { call } = await newApp();
+    const emptyName = await call('POST', '/v1/events:track', {
+      clientSecret: 'test-secret',
+      events: [{ eventName: '' }],
+    });
+    expect(emptyName.status).toBe(400);
+    expect(await emptyName.text()).toMatch(/status 1/);
+
+    // 100 KiB of event name: past the module's 64 KiB request limit, answered with 413.
+    const oversized = await call('POST', '/v1/events:track', {
+      clientSecret: 'test-secret',
+      events: [{ eventName: 'x'.repeat(100 * 1024) }],
+    });
+    expect(oversized.status).toBe(413);
+    expect(await oversized.text()).toMatch(/status 6/);
+  });
+
   it('holds every POST for the log flusher', async () => {
     const { call, held } = await newApp();
     await call('POST', '/v1/flags:resolve', resolveBody('flags/plain'));

@@ -77,6 +77,17 @@ export class ResolveError extends Error {
   }
 }
 
+/** A track request the module rejected (its status codes 1, 5 and 6). */
+export class TrackRejectedError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'TrackRejectedError';
+  }
+}
+
 /** The module's memory is exhausted: `alloc` returned 0 for a non-empty request. */
 export class AllocError extends Error {
   constructor(size: number) {
@@ -212,7 +223,10 @@ export class Resolver {
       throw new ResolveError(ResolveProcessResponse_Error_Code.UNAUTHENTICATED, 'client secret matches no client');
     }
     if (status !== 0) {
-      throw new Error(`track failed with status ${status} (${TRACK_STATUSES[status] ?? 'unknown'})`);
+      throw new TrackRejectedError(
+        status,
+        `track failed with status ${status} (${TRACK_STATUSES[status] ?? 'unknown'})`,
+      );
     }
   }
 

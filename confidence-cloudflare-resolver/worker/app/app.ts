@@ -9,7 +9,7 @@
 //   OPTIONS *                  CORS preflight
 
 import type { Context, MaterializationStore, Resolver } from '../host/resolver';
-import { ResolveError } from '../host/resolver';
+import { ResolveError, TrackRejectedError } from '../host/resolver';
 import type { LogFlusher } from '../logs/flusher';
 import { ApplyFlagsRequest, ApplyFlagsResponse } from '../proto/confidence/flags/resolver/v1/api';
 import { ResolveFlagsRequest, ResolveFlagsResponse } from '../proto/confidence/flags/resolver/v1/types';
@@ -106,10 +106,21 @@ async function apply(config: AppConfig, request: Request, ctx: Context): Promise
  * need not batch — a web client can send one event per beacon.
  */
 async function track(config: AppConfig, request: Request, ctx: Context): Promise<Response> {
-  const parsed = await parse(request, TrackRequest.fromJSON);
-  if (parsed instanceof Response) return parsed;
+  // fromJSON silently turns a non-array `events` into an empty one, which the module treats as a
+  // successful no-op — rejecting the wrong shape here keeps that from swallowing a whole batch.
+  let body: unknown;
   try {
-    config.resolver.track(parsed, ctx);
+    body = await request.json();
+  } catch (error) {
+    return new Response(`Invalid request payload: ${error instanceof Error ? error.message : String(error)}`, {
+      status: 400,
+    });
+  }
+  if (!Array.isArray((body as { events?: unknown }).events)) {
+    return new Response('Invalid request payload: events must be an array', { status: 400 });
+  }
+  try {
+    config.resolver.track(TrackRequest.fromJSON(body), ctx);
   } catch (error) {
     return failure(config, error);
   }
@@ -130,6 +141,13 @@ function failure(config: AppConfig, error: unknown): Response {
   if (error instanceof InvalidTokenError) return new Response(error.message, { status: 400 });
   if (error instanceof ResolveError) {
     const status = error.code === ResolveProcessResponse_Error_Code.UNAUTHENTICATED ? 401 : 400;
+    return new Response(error.message, { status });
+  }
+  if (error instanceof TrackRejectedError) {
+    // 1: the request is malformed (an empty event name, a context too deep); retrying it as sent
+    // cannot succeed. 6: it exceeds the module's 64 KiB request limit or one delivery. 5 is the
+    // module running out of memory: retryable, but still the server's failure, not the client's.
+    const status = error.status === 1 ? 400 : error.status === 6 ? 413 : 500;
     return new Response(error.message, { status });
   }
   // Anything else is internal: the caller gets an id to match against the logged error, not its text.
