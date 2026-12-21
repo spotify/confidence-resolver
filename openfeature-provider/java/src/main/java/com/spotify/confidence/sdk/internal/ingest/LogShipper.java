@@ -1,5 +1,7 @@
 package com.spotify.confidence.sdk.internal.ingest;
 
+import com.google.protobuf.util.Timestamps;
+import com.spotify.confidence.flags.wasm.v1.WriteFlagLogsRequest;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -142,18 +144,37 @@ public final class LogShipper {
     return error;
   }
 
+  /** The encoding of a WriteFlagLogsRequest holding only the host's clock at send. */
+  private static byte[] sendTime() {
+    return WriteFlagLogsRequest.newBuilder().setSendTime(Timestamps.now()).build().toByteArray();
+  }
+
+  /** The batch followed by its send time: the two concatenate into one message. */
+  private static byte[] withSendTime(byte[] batch) {
+    byte[] stamp = sendTime();
+    byte[] out = new byte[batch.length + stamp.length];
+    System.arraycopy(batch, 0, out, 0, batch.length);
+    System.arraycopy(stamp, 0, out, batch.length, stamp.length);
+    return out;
+  }
+
   static boolean retryable(Throwable error) {
     return error instanceof IOException; // network problems; status codes carry the flag
   }
 
-  /** Posts one batch; a retryable flag is carried by the exception's subtype. */
+  /**
+   * Posts one batch; a retryable flag is carried by the exception's subtype. Every attempt, retries
+   * included, carries the host's send time on the same WriteFlagLogsRequest the batch encodes
+   * (protobuf concatenation): ingestion compares it with its receive time to correct host clock
+   * skew on event times.
+   */
   private Throwable post(Batch batch) {
     HttpRequest request =
         HttpRequest.newBuilder(URI.create(url))
             .timeout(ATTEMPT_TIMEOUT)
             .header("Content-Type", "application/x-protobuf")
             .header("Authorization", "Bearer " + batch.token())
-            .POST(HttpRequest.BodyPublishers.ofByteArray(batch.body()))
+            .POST(HttpRequest.BodyPublishers.ofByteArray(withSendTime(batch.body())))
             .build();
     try {
       HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
