@@ -252,7 +252,9 @@ def test_track_delivers_events_with_the_flag_logs(backend):
 
     third = records[2]
     assert third.events[0].event_definition == "eventDefinitions/background-tick"
-    assert third.events[0].payload.fields["value"].WhichOneof("kind") is None
+    # Not "in" fields: indexing a protobuf message map inserts an empty entry, and a present
+    # but empty Value also answers WhichOneof with None.
+    assert "value" not in third.events[0].payload.fields
 
 
 def test_track_failure_is_logged_not_raised(provider, caplog):
