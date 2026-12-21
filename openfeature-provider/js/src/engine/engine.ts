@@ -23,6 +23,7 @@ import type { ResolveFlagsRequest, ResolveFlagsResponse } from '../proto/confide
 import {
   type EvaluateRequest,
   type ResolutionDetails,
+  type TrackRequest,
   WriteFlagLogsRequest,
 } from '../proto/confidence/flags/wasm/v1/api';
 import { ModuleTrapCause, ResolverTelemetry } from '../proto/confidence/flags/wasm/v1/telemetry';
@@ -272,6 +273,16 @@ export class Engine {
     const g = this.acquire();
     try {
       g.resolver.applyFlags(request, this.callContext);
+    } finally {
+      this.release(g);
+    }
+  }
+
+  /** Tracks custom events on the current module; delivered with its flag logs. */
+  track(request: TrackRequest): void {
+    const g = this.acquire();
+    try {
+      g.resolver.track(request, this.callContext);
     } finally {
       this.release(g);
     }
