@@ -7,6 +7,7 @@ import {
   EvaluateRequest,
   Materialization_Record,
   ResolveProcessResponse_Error_Code,
+  TrackRequest,
   WriteFlagLogsRequest,
 } from '../proto/confidence/flags/wasm/v1/api';
 import { ALWAYS_SEEN, dedupeFilter, type Filter, NEVER_SEEN } from './filter';
@@ -431,6 +432,55 @@ describe('Resolver', () => {
       resolver.flushLogs(ctx);
       expect(logs).toEqual([]);
       expect(resolver.memoryBytes()).toBe(0);
+    });
+  });
+
+  describe('track', () => {
+    const trackRequest = (overrides: Partial<TrackRequest> = {}) =>
+      TrackRequest.fromPartial({
+        clientSecret: 'test-secret',
+        context: { targeting_key: 'u1' },
+        events: [{ eventName: 'purchased', value: 9.99, data: { sku: 'abc' } }],
+        ...overrides,
+      });
+
+    /** Flushes and returns the TrackedEvents records emitted. */
+    function flushTracked(resolver: Resolver, logs: Uint8Array[]) {
+      resolver.flushLogs(ctx);
+      const records = logs.flatMap(b => WriteFlagLogsRequest.decode(b).trackedEvents);
+      logs.length = 0;
+      return records;
+    }
+
+    it('stores events and delivers them with the logs', () => {
+      const { resolver, logs } = newResolver();
+      resolver.track(trackRequest(), ctx);
+      const [record] = flushTracked(resolver, logs);
+      expect(record).toMatchObject({
+        context: { targeting_key: 'u1' },
+        events: [{ eventDefinition: 'eventDefinitions/purchased', payload: { value: 9.99, sku: 'abc' } }],
+      });
+      expect(record!.events[0]!.eventTime).toBeInstanceOf(Date);
+      expect(flushTracked(resolver, logs)).toHaveLength(0);
+    });
+
+    it('keeps an explicit value of 0', () => {
+      const { resolver, logs } = newResolver();
+      resolver.track(trackRequest({ events: [{ eventName: 'x', value: 0 }] }), ctx);
+      const [record] = flushTracked(resolver, logs);
+      expect(record!.events[0]).toMatchObject({ payload: { value: 0 } });
+    });
+
+    it('is a no-op without events', () => {
+      const { resolver, logs } = newResolver();
+      resolver.track(trackRequest({ events: [] }), ctx);
+      resolver.flushLogs(ctx);
+      expect(logs).toHaveLength(0);
+    });
+
+    it('rejects an unknown client secret', () => {
+      const { resolver } = newResolver();
+      expect(() => resolver.track(trackRequest({ clientSecret: 'nope' }), ctx)).toThrow(ResolveError);
     });
   });
 

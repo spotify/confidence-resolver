@@ -1,11 +1,13 @@
 import dataclasses
 import logging
+from types import MappingProxyType
 import threading
 
 import pytest
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.exception import ErrorCode, GeneralError, ProviderFatalError
 from openfeature.flag_evaluation import Reason
+from openfeature.track import TrackingEventDetails
 
 from confidence import (
     ConfidenceProvider,
@@ -205,13 +207,72 @@ async def test_async_evaluations(provider):
     assert obj.value["nested"] == {"label": "inner"}
 
 
-def test_track_warns_once_and_does_nothing(provider, caplog):
+def test_track_delivers_events_with_the_flag_logs(backend):
+    p = make_provider(backend)
+    p.initialize(EvaluationContext())
+    # Read-only mappings and non-list sequences (range) are valid OpenFeature tracking values;
+    # they must convert, not drop the event.
+    p.track(
+        "purchased",
+        EvaluationContext("user-1", {"email": "user@example.com"}),
+        TrackingEventDetails(
+            9.99,
+            MappingProxyType(
+                {"sku": "abc", "counts": range(3), "nested": MappingProxyType({"a": 1})}
+            ),
+        ),
+    )
+    # An explicit 0 stays a value; a value-less event goes out without one.
+    p.track("seen-page", EvaluationContext("user-2"), TrackingEventDetails(0))
+    p.track("background-tick")
+    p.shutdown()
+    records = [r for req in backend.logs() for r in req.tracked_events]
+    assert len(records) == 3
+
+    first = records[0]
+    assert first.context.fields["targeting_key"].string_value == "user-1"
+    assert first.context.fields["email"].string_value == "user@example.com"
+    event = first.events[0]
+    assert event.event_definition == "eventDefinitions/purchased"
+    assert event.payload.fields["value"].number_value == 9.99
+    assert event.payload.fields["sku"].string_value == "abc"
+    assert [
+        v.number_value for v in event.payload.fields["counts"].list_value.values
+    ] == [0, 1, 2]
+    assert event.payload.fields["nested"].struct_value.fields["a"].number_value == 1
+    assert event.event_time.seconds > 0  # the module stamps its current time
+
+    second = records[1]
+    assert second.context.fields["targeting_key"].string_value == "user-2"
+    # WhichOneof first: indexing a missing map key would yield an empty Value whose
+    # number_value is 0, and the assertion would pass even with the value dropped.
+    value_field = second.events[0].payload.fields["value"]
+    assert value_field.WhichOneof("kind") == "number_value"
+    assert value_field.number_value == 0
+
+    third = records[2]
+    assert third.events[0].event_definition == "eventDefinitions/background-tick"
+    # Not "in" fields: indexing a protobuf message map inserts an empty entry, and a present
+    # but empty Value also answers WhichOneof with None.
+    assert "value" not in third.events[0].payload.fields
+
+
+def test_track_before_the_first_module_loads_warns_once_and_drops(caplog):
+    b = Backend()  # nothing published: the first module never loads
+    p = make_provider(b)
     with caplog.at_level(logging.WARNING, logger="confidence-test"):
-        provider.track("event")
-        provider.track("event")
+        p.track("app-open")
+        p.track("page-view")
     assert [r.getMessage() for r in caplog.records].count(
-        "track() is not supported and does nothing"
+        "track() before the provider is ready; events are dropped until the first flag module loads"
     ) == 1
+    p.shutdown()
+
+
+def test_track_failure_is_logged_not_raised(provider, caplog):
+    with caplog.at_level(logging.WARNING, logger="confidence-test"):
+        provider.track("event", None, TrackingEventDetails("not-a-number", {}))
+    assert any("track failed" in r.getMessage() for r in caplog.records)
 
 
 def test_initialize_raises_fatal_for_a_terminal_error(backend):

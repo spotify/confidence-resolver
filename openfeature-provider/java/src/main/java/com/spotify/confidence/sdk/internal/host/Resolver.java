@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -42,8 +43,12 @@ public final class Resolver implements AutoCloseable {
 
   static final int PAGE_SIZE = 64 << 10;
 
-  /** apply_flags' status for a client secret that matches no client. */
-  private static final int APPLY_UNKNOWN_CLIENT = 4;
+  /** apply_flags' and track's status for a client secret that matches no client. */
+  private static final int UNKNOWN_CLIENT = 4;
+
+  /** Track's status codes beyond 0 (ok) and {@link #UNKNOWN_CLIENT}, which maps to a reject. */
+  private static final Map<Integer, String> TRACK_STATUSES =
+      Map.of(1, "invalid request", 5, "out of memory", 6, "too large");
 
   private final Module module;
   private final HostConfig cfg;
@@ -96,11 +101,37 @@ public final class Resolver implements AutoCloseable {
           if (status == 0) {
             return null;
           }
-          if (status == APPLY_UNKNOWN_CLIENT) {
+          if (status == UNKNOWN_CLIENT) {
             throw new ResolveRejectException(
                 Code.UNAUTHENTICATED, "client secret matches no client");
           }
           throw new IllegalStateException("apply_flags failed with status " + status);
+        });
+  }
+
+  /**
+   * Forwards a serialized TrackRequest. The module stores the events in its log region, and they
+   * are delivered with the flag logs through the config's writeLogs callback, sharing its
+   * high-water flush. A request without events is a no-op.
+   */
+  public void track(byte[] request) {
+    with(
+        inst -> {
+          long arg = inst.write(request);
+          long status = inst.trackFn.apply(arg)[0];
+          if (status == 0) {
+            return null;
+          }
+          if (status == UNKNOWN_CLIENT) {
+            throw new ResolveRejectException(
+                Code.UNAUTHENTICATED, "client secret matches no client");
+          }
+          throw new IllegalStateException(
+              "track failed with status "
+                  + status
+                  + " ("
+                  + TRACK_STATUSES.getOrDefault((int) status, "unknown")
+                  + ")");
         });
   }
 
@@ -639,6 +670,7 @@ public final class Resolver implements AutoCloseable {
     final ExportFunction flush;
     final ExportFunction evaluate;
     final ExportFunction destroy;
+    final ExportFunction trackFn;
     final ExportFunction metrics; // null when not exported
     final ExportFunction allocatedBytes;
     final ExportFunction unpackBitsets;
@@ -654,6 +686,7 @@ public final class Resolver implements AutoCloseable {
       this.resumeFn = instance.export("resolve_process_resume");
       this.discardFn = instance.export("resolve_process_discard");
       this.applyFn = instance.export("apply_flags");
+      this.trackFn = instance.export("track");
       this.flush = instance.export("flush_logs");
       this.evaluate = instance.export("evaluate");
       this.destroy = instance.export("destroy_instance");

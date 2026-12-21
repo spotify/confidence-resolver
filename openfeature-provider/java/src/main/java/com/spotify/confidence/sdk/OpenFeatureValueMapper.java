@@ -7,6 +7,7 @@ import dev.openfeature.sdk.EvaluationContext;
 import dev.openfeature.sdk.exceptions.TypeMismatchError;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Converts between OpenFeature values and the resolver's protobuf representation, with a type-check
@@ -46,6 +47,13 @@ final class OpenFeatureValueMapper {
                 }
               });
     }
+    return struct.build();
+  }
+
+  /** The tracking details' custom data as a protobuf struct. */
+  static Struct toProtoData(Map<String, dev.openfeature.sdk.Value> attributes) {
+    Struct.Builder struct = Struct.newBuilder();
+    attributes.forEach((key, v) -> struct.putFields(key, toProtoValue(key, v)));
     return struct.build();
   }
 

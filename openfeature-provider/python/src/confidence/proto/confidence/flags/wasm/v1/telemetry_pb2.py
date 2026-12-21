@@ -26,7 +26,7 @@ from confidence.proto.confidence.flags.resolver.v1 import types_pb2 as confidenc
 from google.protobuf import descriptor_pb2 as google_dot_protobuf_dot_descriptor__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n(confidence/flags/wasm/v1/telemetry.proto\x12\x18\x63onfidence.flags.wasm.v1\x1a(confidence/flags/resolver/v1/types.proto\x1a google/protobuf/descriptor.proto\"(\n\x05Label\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x11\n\tenum_type\x18\x02 \x01(\t\"\xb4\x04\n\x11ResolverTelemetry\x12\x34\n\x08producer\x18\x01 \x01(\x0b\x32\".confidence.flags.wasm.v1.Producer\x12\x0e\n\x06\x63lient\x18\x02 \x01(\t\x12s\n\x10resolve_requests\x18\n \x01(\x0b\x32!.confidence.flags.wasm.v1.CounterB6\x8a\xb5\x18\x32\n\x07outcome\x12\'confidence.flags.wasm.v1.ResolveOutcome\x12\x35\n\x0cmemory_bytes\x18\x0b \x01(\x0b\x32\x1f.confidence.flags.wasm.v1.Gauge\x12r\n\rflag_resolves\x18\x0c \x01(\x0b\x32!.confidence.flags.wasm.v1.CounterB8\x8a\xb5\x18\x34\n\x06reason\x12*confidence.flags.resolver.v1.ResolveReason\x12I\n\x1cresolve_latency_microseconds\x18\r \x01(\x0b\x32#.confidence.flags.wasm.v1.Histogram\x12n\n\x0cmodule_traps\x18\x0e \x01(\x0b\x32!.confidence.flags.wasm.v1.CounterB5\x8a\xb5\x18\x31\n\x05\x63\x61use\x12(confidence.flags.wasm.v1.ModuleTrapCause\"6\n\x08Producer\x12\x18\n\x10resolver_version\x18\x01 \x01(\t\x12\x10\n\x08state_id\x18\x02 \x01(\t\"j\n\x07\x43ounter\x12\x37\n\x06points\x18\x01 \x03(\x0b\x32\'.confidence.flags.wasm.v1.Counter.Point\x1a&\n\x05Point\x12\r\n\x05\x64\x65lta\x18\x01 \x01(\x04\x12\x0e\n\x06labels\x18\x02 \x03(\x05\"f\n\x05Gauge\x12\x35\n\x06points\x18\x01 \x03(\x0b\x32%.confidence.flags.wasm.v1.Gauge.Point\x1a&\n\x05Point\x12\r\n\x05value\x18\x01 \x01(\x03\x12\x0e\n\x06labels\x18\x02 \x03(\x05\"j\n\tHistogram\x12\r\n\x05scale\x18\x01 \x01(\x11\x12\x0e\n\x06offset\x18\x02 \x01(\x11\x12\x0e\n\x06\x63ounts\x18\x03 \x03(\x04\x12\r\n\x05\x63ount\x18\x04 \x01(\x04\x12\x0b\n\x03sum\x18\x05 \x01(\x01\x12\x12\n\nzero_count\x18\x06 \x01(\x04*\x83\x01\n\x0eResolveOutcome\x12\x1f\n\x1bRESOLVE_OUTCOME_UNSPECIFIED\x10\x00\x12\x16\n\x12RESOLVE_OUTCOME_OK\x10\x01\x12\x19\n\x15RESOLVE_OUTCOME_ERROR\x10\x02\x12\x1d\n\x19RESOLVE_OUTCOME_DISCARDED\x10\x03*s\n\x0fModuleTrapCause\x12!\n\x1dMODULE_TRAP_CAUSE_UNSPECIFIED\x10\x00\x12\x1a\n\x16MODULE_TRAP_CAUSE_TRAP\x10\x01\x12!\n\x1dMODULE_TRAP_CAUSE_INTERRUPTED\x10\x02:O\n\x05label\x12\x1d.google.protobuf.FieldOptions\x18\xd1\x86\x03 \x03(\x0b\x32\x1f.confidence.flags.wasm.v1.LabelB(\n$com.spotify.confidence.flags.wasm.v1P\x01\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n(confidence/flags/wasm/v1/telemetry.proto\x12\x18\x63onfidence.flags.wasm.v1\x1a(confidence/flags/resolver/v1/types.proto\x1a google/protobuf/descriptor.proto\"(\n\x05Label\x12\x0c\n\x04name\x18\x01 \x01(\t\x12\x11\n\tenum_type\x18\x02 \x01(\t\"\xa3\x05\n\x11ResolverTelemetry\x12\x34\n\x08producer\x18\x01 \x01(\x0b\x32\".confidence.flags.wasm.v1.Producer\x12\x0e\n\x06\x63lient\x18\x02 \x01(\t\x12s\n\x10resolve_requests\x18\n \x01(\x0b\x32!.confidence.flags.wasm.v1.CounterB6\x8a\xb5\x18\x32\n\x07outcome\x12\'confidence.flags.wasm.v1.ResolveOutcome\x12\x35\n\x0cmemory_bytes\x18\x0b \x01(\x0b\x32\x1f.confidence.flags.wasm.v1.Gauge\x12r\n\rflag_resolves\x18\x0c \x01(\x0b\x32!.confidence.flags.wasm.v1.CounterB8\x8a\xb5\x18\x34\n\x06reason\x12*confidence.flags.resolver.v1.ResolveReason\x12I\n\x1cresolve_latency_microseconds\x18\r \x01(\x0b\x32#.confidence.flags.wasm.v1.Histogram\x12n\n\x0cmodule_traps\x18\x0e \x01(\x0b\x32!.confidence.flags.wasm.v1.CounterB5\x8a\xb5\x18\x31\n\x05\x63\x61use\x12(confidence.flags.wasm.v1.ModuleTrapCause\x12m\n\x0ctrack_events\x18\x0f \x01(\x0b\x32!.confidence.flags.wasm.v1.CounterB4\x8a\xb5\x18\x30\n\x07outcome\x12%confidence.flags.wasm.v1.TrackOutcome\"6\n\x08Producer\x12\x18\n\x10resolver_version\x18\x01 \x01(\t\x12\x10\n\x08state_id\x18\x02 \x01(\t\"j\n\x07\x43ounter\x12\x37\n\x06points\x18\x01 \x03(\x0b\x32\'.confidence.flags.wasm.v1.Counter.Point\x1a&\n\x05Point\x12\r\n\x05\x64\x65lta\x18\x01 \x01(\x04\x12\x0e\n\x06labels\x18\x02 \x03(\x05\"f\n\x05Gauge\x12\x35\n\x06points\x18\x01 \x03(\x0b\x32%.confidence.flags.wasm.v1.Gauge.Point\x1a&\n\x05Point\x12\r\n\x05value\x18\x01 \x01(\x03\x12\x0e\n\x06labels\x18\x02 \x03(\x05\"j\n\tHistogram\x12\r\n\x05scale\x18\x01 \x01(\x11\x12\x0e\n\x06offset\x18\x02 \x01(\x11\x12\x0e\n\x06\x63ounts\x18\x03 \x03(\x04\x12\r\n\x05\x63ount\x18\x04 \x01(\x04\x12\x0b\n\x03sum\x18\x05 \x01(\x01\x12\x12\n\nzero_count\x18\x06 \x01(\x04*\x9f\x01\n\x0cTrackOutcome\x12\x1d\n\x19TRACK_OUTCOME_UNSPECIFIED\x10\x00\x12\x14\n\x10TRACK_OUTCOME_OK\x10\x01\x12\x19\n\x15TRACK_OUTCOME_INVALID\x10\x02\x12\x19\n\x15TRACK_OUTCOME_DROPPED\x10\x03\x12$\n TRACK_OUTCOME_RESOURCE_EXHAUSTED\x10\x04*\xab\x01\n\x0eResolveOutcome\x12\x1f\n\x1bRESOLVE_OUTCOME_UNSPECIFIED\x10\x00\x12\x16\n\x12RESOLVE_OUTCOME_OK\x10\x01\x12\x19\n\x15RESOLVE_OUTCOME_ERROR\x10\x02\x12\x1d\n\x19RESOLVE_OUTCOME_DISCARDED\x10\x03\x12&\n\"RESOLVE_OUTCOME_RESOURCE_EXHAUSTED\x10\x04*s\n\x0fModuleTrapCause\x12!\n\x1dMODULE_TRAP_CAUSE_UNSPECIFIED\x10\x00\x12\x1a\n\x16MODULE_TRAP_CAUSE_TRAP\x10\x01\x12!\n\x1dMODULE_TRAP_CAUSE_INTERRUPTED\x10\x02:O\n\x05label\x12\x1d.google.protobuf.FieldOptions\x18\xd1\x86\x03 \x03(\x0b\x32\x1f.confidence.flags.wasm.v1.LabelB(\n$com.spotify.confidence.flags.wasm.v1P\x01\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -40,24 +40,28 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_RESOLVERTELEMETRY'].fields_by_name['flag_resolves']._serialized_options = b'\212\265\0304\n\006reason\022*confidence.flags.resolver.v1.ResolveReason'
   _globals['_RESOLVERTELEMETRY'].fields_by_name['module_traps']._loaded_options = None
   _globals['_RESOLVERTELEMETRY'].fields_by_name['module_traps']._serialized_options = b'\212\265\0301\n\005cause\022(confidence.flags.wasm.v1.ModuleTrapCause'
-  _globals['_RESOLVEOUTCOME']._serialized_start=1132
-  _globals['_RESOLVEOUTCOME']._serialized_end=1263
-  _globals['_MODULETRAPCAUSE']._serialized_start=1265
-  _globals['_MODULETRAPCAUSE']._serialized_end=1380
+  _globals['_RESOLVERTELEMETRY'].fields_by_name['track_events']._loaded_options = None
+  _globals['_RESOLVERTELEMETRY'].fields_by_name['track_events']._serialized_options = b'\212\265\0300\n\007outcome\022%confidence.flags.wasm.v1.TrackOutcome'
+  _globals['_TRACKOUTCOME']._serialized_start=1243
+  _globals['_TRACKOUTCOME']._serialized_end=1402
+  _globals['_RESOLVEOUTCOME']._serialized_start=1405
+  _globals['_RESOLVEOUTCOME']._serialized_end=1576
+  _globals['_MODULETRAPCAUSE']._serialized_start=1578
+  _globals['_MODULETRAPCAUSE']._serialized_end=1693
   _globals['_LABEL']._serialized_start=146
   _globals['_LABEL']._serialized_end=186
   _globals['_RESOLVERTELEMETRY']._serialized_start=189
-  _globals['_RESOLVERTELEMETRY']._serialized_end=753
-  _globals['_PRODUCER']._serialized_start=755
-  _globals['_PRODUCER']._serialized_end=809
-  _globals['_COUNTER']._serialized_start=811
-  _globals['_COUNTER']._serialized_end=917
-  _globals['_COUNTER_POINT']._serialized_start=879
-  _globals['_COUNTER_POINT']._serialized_end=917
-  _globals['_GAUGE']._serialized_start=919
-  _globals['_GAUGE']._serialized_end=1021
-  _globals['_GAUGE_POINT']._serialized_start=983
-  _globals['_GAUGE_POINT']._serialized_end=1021
-  _globals['_HISTOGRAM']._serialized_start=1023
-  _globals['_HISTOGRAM']._serialized_end=1129
+  _globals['_RESOLVERTELEMETRY']._serialized_end=864
+  _globals['_PRODUCER']._serialized_start=866
+  _globals['_PRODUCER']._serialized_end=920
+  _globals['_COUNTER']._serialized_start=922
+  _globals['_COUNTER']._serialized_end=1028
+  _globals['_COUNTER_POINT']._serialized_start=990
+  _globals['_COUNTER_POINT']._serialized_end=1028
+  _globals['_GAUGE']._serialized_start=1030
+  _globals['_GAUGE']._serialized_end=1132
+  _globals['_GAUGE_POINT']._serialized_start=1094
+  _globals['_GAUGE_POINT']._serialized_end=1132
+  _globals['_HISTOGRAM']._serialized_start=1134
+  _globals['_HISTOGRAM']._serialized_end=1240
 # @@protoc_insertion_point(module_scope)

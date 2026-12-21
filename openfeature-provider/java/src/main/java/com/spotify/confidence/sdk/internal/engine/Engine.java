@@ -243,6 +243,19 @@ public final class Engine {
     }
   }
 
+  /**
+   * Forwards a serialized TrackRequest to the current module; its events are delivered with the
+   * module's flag logs.
+   */
+  public void track(byte[] request) {
+    Generation g = acquire();
+    try {
+      g.resolver.track(request);
+    } finally {
+      g.lock.readLock().unlock();
+    }
+  }
+
   /** Renders the current module's cumulative telemetry ("" before the first module). */
   public String metrics(boolean openMetrics) {
     Generation g;

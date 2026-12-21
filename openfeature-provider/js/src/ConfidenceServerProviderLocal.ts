@@ -88,7 +88,7 @@ export class ConfidenceServerProviderLocal implements Provider {
   /** The engine once created, for the synchronous methods. */
   private created: Engine | undefined;
   private readonly store: HostStore | undefined;
-  private trackWarned = false;
+  private trackNotReadyWarned = false;
 
   constructor(private readonly options: InternalOptions) {
     validateEncryptionKey(options.encryptionKey);
@@ -163,11 +163,39 @@ export class ConfidenceServerProviderLocal implements Provider {
     }
   }
 
-  /** Not supported yet: tracked events are dropped. The parameters are kept for compatibility. */
-  track(_trackingEventName?: string, _context?: EvaluationContext, _details?: TrackingEventDetails): void {
-    if (this.trackWarned) return;
-    this.trackWarned = true;
-    logger.warn('track() is not supported by this version of the provider; events are dropped');
+  /**
+   * Tracks a custom event: the module stores it with its flag logs, which deliver it to ingestion
+   * — there is no separate event queue or sender. Fire-and-forget: failures are logged, never
+   * thrown to the OpenFeature layer.
+   */
+  track(trackingEventName: string, context?: EvaluationContext, details?: TrackingEventDetails): void {
+    try {
+      if (!this.created) throw new NotReadyError('provider is not initialized');
+      const { value, ...data } = details ?? {};
+      this.created.track({
+        clientSecret: this.options.flagClientSecret,
+        sdk: { id: SdkId.SDK_ID_JS_LOCAL_SERVER_PROVIDER, version: VERSION },
+        context: context ? convertEvaluationContext(context) : undefined,
+        events: [
+          {
+            eventName: trackingEventName,
+            value,
+            data: Object.keys(data).length > 0 ? data : undefined,
+          },
+        ],
+      });
+    } catch (error) {
+      // The first module loads asynchronously; track calls before it arrives are dropped — the
+      // module is where events are stored — and the first is the only warning startup tracking
+      // produces.
+      if (error instanceof NotReadyError) {
+        if (this.trackNotReadyWarned) return;
+        this.trackNotReadyWarned = true;
+        logger.warn('track() before the provider is ready; events are dropped until the first flag module loads');
+        return;
+      }
+      logger.warn('Failed to track event:', error);
+    }
   }
 
   /**

@@ -80,9 +80,16 @@ describe('ConfidenceServerProviderLocal', () => {
       enabled: true,
       count: 42,
     });
-    for (const bad of [{ enabled: 'x' }, { missing: 1 }] as JsonObject[]) {
-      expect((await provider.resolveObjectEvaluation('plain', bad, ctx)).errorCode).toBe(ErrorCode.TYPE_MISMATCH);
-    }
+    // A declared field of the wrong type is a mismatch; a field the flag schema does not declare
+    // is skipped and falls to the merge, which fills it from the caller's default.
+    expect((await provider.resolveObjectEvaluation('plain', { enabled: 'x' } as JsonObject, ctx)).errorCode).toBe(
+      ErrorCode.TYPE_MISMATCH,
+    );
+    const kept = await provider.resolveObjectEvaluation('plain', { missing: 1 } as JsonObject, ctx);
+    expect(kept.errorCode).toBeUndefined();
+    // The undeclared field falls to the merge: the caller's default value survives alongside the
+    // flag's own fields.
+    expect(kept.value).toMatchObject({ missing: 1, enabled: true, count: 42 });
   });
 
   it('reports type mismatches and unknown flags with the default', async () => {
@@ -107,6 +114,32 @@ describe('ConfidenceServerProviderLocal', () => {
     });
     await provider.onClose();
     expect(backend.assigned()).toBe(1);
+  });
+
+  it('delivers tracked events with the flag logs', async () => {
+    const { backend, provider } = await ready();
+    provider.track('purchased', { targetingKey: 'user-1', email: 'user@example.com' }, { value: 9.99, sku: 'abc' });
+    provider.track('seen-page', { targetingKey: 'u2' }, { value: 0 });
+    await provider.onClose();
+    const records = backend.ingested.flatMap(i => i.request.trackedEvents ?? []);
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({
+      context: { targeting_key: 'user-1', email: 'user@example.com' },
+      events: [{ eventDefinition: 'eventDefinitions/purchased', payload: { value: 9.99, sku: 'abc' } }],
+    });
+    expect(records[1]).toMatchObject({
+      context: { targeting_key: 'u2' },
+      events: [{ eventDefinition: 'eventDefinitions/seen-page', payload: { value: 0 } }],
+    });
+  });
+
+  it('tracks without context or details', async () => {
+    const { backend, provider } = await ready();
+    provider.track('background-tick');
+    await provider.onClose();
+    const records = backend.ingested.flatMap(i => i.request.trackedEvents ?? []);
+    expect(records).toHaveLength(1);
+    expect(records[0]!.events[0]).toMatchObject({ eventDefinition: 'eventDefinitions/background-tick' });
   });
 
   it('resolves a bundle without applying, and applies it from the token later', async () => {

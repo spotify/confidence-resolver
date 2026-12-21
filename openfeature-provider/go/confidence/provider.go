@@ -82,12 +82,15 @@ type LocalResolverProvider struct {
 	logger      *slog.Logger
 	events      chan openfeature.Event
 	shutdown    sync.Once
+	// The first track() before the module loads is the only warning startup tracking produces.
+	trackNotReady sync.Once
 }
 
 var (
 	_ openfeature.FeatureProvider = (*LocalResolverProvider)(nil)
 	_ openfeature.StateHandler    = (*LocalResolverProvider)(nil)
 	_ openfeature.EventHandler    = (*LocalResolverProvider)(nil)
+	_ openfeature.Tracker         = (*LocalResolverProvider)(nil)
 )
 
 // NewProvider validates config and creates a provider. It doesn't touch the network: register it
@@ -264,6 +267,70 @@ func (p *LocalResolverProvider) ApplyFlags(request *resolverpb.ApplyFlagsRequest
 	return p.engine.ApplyFlags(context.Background(), b)
 }
 
+// Track stores a custom event in the flag module; it is delivered with the module's flag logs —
+// there is no separate event queue or sender. Failures are logged, never returned: the
+// OpenFeature tracking API is fire-and-forget.
+//
+// The numeric value from details is only attached when non-zero: the OpenFeature
+// TrackingEventDetails zero value is indistinguishable from an explicitly-set 0, so events
+// without a measurement are sent without a value.
+func (p *LocalResolverProvider) Track(
+	ctx context.Context,
+	trackingEventName string,
+	evalCtx openfeature.EvaluationContext,
+	details openfeature.TrackingEventDetails,
+) {
+	flatCtx := openfeature.FlattenedContext(evalCtx.Attributes())
+	if targetingKey := evalCtx.TargetingKey(); targetingKey != "" {
+		flatCtx[openfeature.TargetingKey] = targetingKey
+	}
+	var protoCtx *structpb.Struct
+	if len(flatCtx) > 0 {
+		var err error
+		if protoCtx, err = contextStruct(flatCtx); err != nil {
+			p.logger.Warn("Failed to convert context for event tracking", "error", err)
+			return
+		}
+	}
+	var data *structpb.Struct
+	if attributes := details.Attributes(); len(attributes) > 0 {
+		normalized, ok := normalize(attributes).(map[string]any)
+		if !ok {
+			p.logger.Warn("Failed to convert data for event tracking")
+			return
+		}
+		var err error
+		if data, err = structpb.NewStruct(normalized); err != nil {
+			p.logger.Warn("Failed to convert data for event tracking", "error", err)
+			return
+		}
+	}
+	var value *float64
+	if v := details.Value(); v != 0 {
+		value = &v
+	}
+	b, err := proto.Marshal(&wasmpb.TrackRequest{
+		ClientSecret: p.secret, Sdk: p.sdk(), Context: protoCtx,
+		Events: []*wasmpb.TrackEvent{{EventName: trackingEventName, Value: value, Data: data}},
+	})
+	if err != nil {
+		p.logger.Warn("Failed to track event", "event", trackingEventName, "error", err)
+		return
+	}
+	if err := p.engine.Track(ctx, b); err != nil {
+		// The first module loads asynchronously; track calls before it arrives are dropped — the
+		// module is where events are stored — and the first is the only warning startup tracking
+		// produces.
+		if errors.Is(err, engine.ErrNotReady) {
+			p.trackNotReady.Do(func() {
+				p.logger.Warn("track() before the provider is ready; events are dropped until the first flag module loads")
+			})
+			return
+		}
+		p.logger.Warn("Failed to track event", "event", trackingEventName, "error", err)
+	}
+}
+
 // SnapshotConfig holds options for GetPrometheusMetrics.
 //
 // Experimental: this API is subject to change.
@@ -289,6 +356,23 @@ func (p *LocalResolverProvider) GetPrometheusMetrics(config SnapshotConfig) stri
 const skipApplyKey = "_confidence_skip_apply"
 
 func (p *LocalResolverProvider) request(evalCtx openfeature.FlattenedContext, flagNames []string, apply bool) (*resolverpb.ResolveFlagsRequest, error) {
+	ctxStruct, err := contextStruct(evalCtx)
+	if err != nil {
+		return nil, err
+	}
+	flags := make([]string, len(flagNames))
+	for i, f := range flagNames {
+		flags[i] = "flags/" + f
+	}
+	return &resolverpb.ResolveFlagsRequest{
+		Flags: flags, EvaluationContext: ctxStruct, ClientSecret: p.secret, Apply: apply,
+		Sdk: p.sdk(),
+	}, nil
+}
+
+// contextStruct converts an evaluation context as it goes on the wire: _confidence_skip_apply
+// removed, the targeting key renamed to targeting_key, Go values widened for structpb.
+func contextStruct(evalCtx openfeature.FlattenedContext) (*structpb.Struct, error) {
 	fields := make(map[string]*structpb.Value, len(evalCtx))
 	for k, v := range evalCtx {
 		if k == skipApplyKey {
@@ -303,14 +387,11 @@ func (p *LocalResolverProvider) request(evalCtx openfeature.FlattenedContext, fl
 		}
 		fields[k] = value
 	}
-	flags := make([]string, len(flagNames))
-	for i, f := range flagNames {
-		flags[i] = "flags/" + f
-	}
-	return &resolverpb.ResolveFlagsRequest{
-		Flags: flags, EvaluationContext: &structpb.Struct{Fields: fields}, ClientSecret: p.secret, Apply: apply,
-		Sdk: &resolverpb.Sdk{Sdk: &resolverpb.Sdk_Id{Id: resolverpb.SdkId_SDK_ID_GO_LOCAL_PROVIDER}, Version: Version},
-	}, nil
+	return &structpb.Struct{Fields: fields}, nil
+}
+
+func (p *LocalResolverProvider) sdk() *resolverpb.Sdk {
+	return &resolverpb.Sdk{Sdk: &resolverpb.Sdk_Id{Id: resolverpb.SdkId_SDK_ID_GO_LOCAL_PROVIDER}, Version: Version}
 }
 
 // normalize widens the Go values OpenFeature contexts commonly hold that structpb.NewValue rejects.

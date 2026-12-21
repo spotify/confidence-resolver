@@ -28,6 +28,7 @@ const REQUIRED = {
   resolve_process_resume: sig(['i32', 'i64'], ['i64']),
   resolve_process_discard: sig(['i32']),
   apply_flags: sig(['i64'], ['i32']),
+  track: sig(['i64'], ['i32']),
   evaluate: sig(['i64', 'i64'], ['i64']),
   flush_logs: sig([]),
   ack_logs: sig(['i64']),

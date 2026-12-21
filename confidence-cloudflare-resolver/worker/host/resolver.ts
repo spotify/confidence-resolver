@@ -14,6 +14,7 @@ import {
   type Materialization_Record,
   ResolveProcessResponse,
   ResolveProcessResponse_Error_Code,
+  TrackRequest,
   WriteLogsPayload,
 } from '../proto/confidence/flags/wasm/v1/api';
 import type { Filter } from './filter';
@@ -76,6 +77,17 @@ export class ResolveError extends Error {
   }
 }
 
+/** A track request the module rejected (its status codes 1, 5 and 6). */
+export class TrackRejectedError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'TrackRejectedError';
+  }
+}
+
 /** The module's memory is exhausted: `alloc` returned 0 for a non-empty request. */
 export class AllocError extends Error {
   constructor(size: number) {
@@ -92,7 +104,14 @@ export class PoisonedError extends Error {
   }
 }
 
-const APPLY_UNKNOWN_CLIENT = 4;
+const UNKNOWN_CLIENT = 4;
+
+/** Track's status codes beyond 0 (ok) and UNKNOWN_CLIENT, which maps to ResolveError. */
+const TRACK_STATUSES: Record<number, string> = {
+  1: 'invalid request',
+  5: 'out of memory',
+  6: 'too large',
+};
 
 /** A null slice: resuming with it finishes a resolve without materializations. */
 const NULL_SLICE = 0n;
@@ -185,10 +204,30 @@ export class Resolver {
     const bytes = ApplyFlagsRequest.encode(request).finish();
     const instance = this.instance();
     const status = instance.within(ctx, () => instance.call(e => e.apply_flags(instance.write(bytes)))) as number;
-    if (status === APPLY_UNKNOWN_CLIENT) {
+    if (status === UNKNOWN_CLIENT) {
       throw new ResolveError(ResolveProcessResponse_Error_Code.UNAUTHENTICATED, 'client secret matches no client');
     }
     if (status !== 0) throw new Error(`apply_flags failed with status ${status}`);
+  }
+
+  /**
+   * Tracks custom events: the module stores them in its log region, and they are delivered with
+   * the flag logs through `write_logs`, sharing its high-water flush. A request without events is
+   * a no-op.
+   */
+  track(request: TrackRequest, ctx: Context): void {
+    const bytes = TrackRequest.encode(request).finish();
+    const instance = this.instance();
+    const status = instance.within(ctx, () => instance.call(e => e.track(instance.write(bytes)))) as number;
+    if (status === UNKNOWN_CLIENT) {
+      throw new ResolveError(ResolveProcessResponse_Error_Code.UNAUTHENTICATED, 'client secret matches no client');
+    }
+    if (status !== 0) {
+      throw new TrackRejectedError(
+        status,
+        `track failed with status ${status} (${TRACK_STATUSES[status] ?? 'unknown'})`,
+      );
+    }
   }
 
   /** Asks the module to emit its buffered logs through `writeLogs`. A no-op without an instance. */

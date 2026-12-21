@@ -7,6 +7,7 @@ import threading
 from typing import Any, Callable, List, Mapping, Optional, Sequence, TypeVar
 
 import httpx
+from google.protobuf import struct_pb2
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.event import ProviderEventDetails
 from openfeature.exception import (
@@ -17,6 +18,7 @@ from openfeature.exception import (
 from openfeature.flag_evaluation import FlagResolutionDetails, Reason
 from openfeature.hook import Hook
 from openfeature.provider import AbstractProvider, Metadata
+from openfeature.track import TrackingEventDetails
 
 from confidence._internal.cdn.fetcher import parse_key
 from confidence._internal.engine import engine as engine_mod
@@ -38,6 +40,7 @@ from confidence.value import (
     TypeMismatchError,
     decode,
     encode_context,
+    to_value,
     encode_default,
 )
 from confidence.version import __version__
@@ -69,6 +72,18 @@ _MODULE_ERRORS = {
 def _positive(value: float, default: float) -> float:
     """Zero and negative durations and sizes select the default, as in the Go provider."""
     return value if value > 0 else default
+
+
+def _track_value(value: Any) -> Any:
+    """Widens the mappings and sequences OpenFeature tracking details allow into the plain dict
+    and list the context encoder accepts: a read-only mapping (MappingProxyType) or a non-list
+    sequence (range) would otherwise be rejected and drop the whole event.
+    """
+    if isinstance(value, Mapping):
+        return {k: _track_value(v) for k, v in value.items()}
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return [_track_value(v) for v in value]
+    return value
 
 
 class ConfidenceProvider(AbstractProvider):
@@ -122,7 +137,7 @@ class ConfidenceProvider(AbstractProvider):
         self.dropped_writes = 0  # store writes dropped because the store fell behind
         self._shutdown_lock = threading.Lock()
         self._shut_down = False
-        self._track_warned = False
+        self._track_not_ready_warned = False
         self._engine = Engine(
             EngineConfig(
                 client_secret=client_secret,
@@ -289,12 +304,55 @@ class ConfidenceProvider(AbstractProvider):
         self,
         tracking_event_name: str,
         evaluation_context: Optional[EvaluationContext] = None,
-        tracking_event_details: Any = None,
+        tracking_event_details: Optional[TrackingEventDetails] = None,
     ) -> None:
-        """Not supported yet: it will move into the flag module. Logs a warning once."""
-        if not self._track_warned:
-            self._track_warned = True
-            self._logger.warning("track() is not supported and does nothing")
+        """Tracks a custom event.
+
+        The event is stored in the flag module and delivered with its flag logs — there is
+        no separate event queue or sender. Fire-and-forget: failures are logged, never raised.
+        An explicit ``value`` of 0 is preserved (``TrackingEventDetails.value`` is Optional).
+        """
+        try:
+            event = wasm_pb.TrackEvent(event_name=tracking_event_name)
+            if tracking_event_details is not None:
+                if tracking_event_details.value is not None:
+                    event.value = tracking_event_details.value
+                if tracking_event_details.attributes:
+                    event.data.CopyFrom(
+                        struct_pb2.Struct(
+                            fields={
+                                key: to_value(_track_value(value))
+                                for key, value in tracking_event_details.attributes.items()
+                            }
+                        )
+                    )
+            self._engine.track(
+                wasm_pb.TrackRequest(
+                    client_secret=self._secret,
+                    sdk=resolver_pb.Sdk(
+                        id=resolver_pb.SDK_ID_PYTHON_LOCAL_PROVIDER, version=__version__
+                    ),
+                    context=encode_context(
+                        evaluation_context.targeting_key
+                        if evaluation_context
+                        else None,
+                        evaluation_context.attributes if evaluation_context else None,
+                    ),
+                    events=[event],
+                ).SerializeToString()
+            )
+        except engine_mod.NotReadyError:
+            # The first module loads asynchronously; track calls before it arrives are dropped
+            # — the module is where events are stored — and the first is the only warning
+            # startup tracking produces.
+            if not self._track_not_ready_warned:
+                self._track_not_ready_warned = True
+                self._logger.warning(
+                    "track() before the provider is ready; "
+                    "events are dropped until the first flag module loads"
+                )
+        except Exception as e:  # the OpenFeature tracking API is fire-and-forget
+            self._logger.warning("track failed: %s: %s", type(e).__name__, e)
 
     def _evaluate(
         self,

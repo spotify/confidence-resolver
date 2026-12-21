@@ -72,14 +72,14 @@ type Resolver struct {
 }
 
 type instance struct {
-	mod                                                     api.Module
-	alloc, free, start, resume, discard, apply, flush, eval api.Function
-	destroy                                                 api.Function
-	stack                                                   [2]uint64
-	race                                                    *byte        // see race.go
-	latency                                                 api.Function // observe_client_resolve_latency, if exported
-	discards                                                int          // resolve_process_discard calls, for tests
-	poison                                                  func(error)
+	mod                                                            api.Module
+	alloc, free, start, resume, discard, apply, track, flush, eval api.Function
+	destroy                                                        api.Function
+	stack                                                          [2]uint64
+	race                                                           *byte        // see race.go
+	latency                                                        api.Function // observe_client_resolve_latency, if exported
+	discards                                                       int          // resolve_process_discard calls, for tests
+	poison                                                         func(error)
 }
 
 // callCtx is passed to every call into an instance. Callers' contexts are deliberately not used:
@@ -214,7 +214,7 @@ func (r *Resolver) newInstance(ctx context.Context) (*instance, error) {
 	inst := &instance{
 		race: &r.raceToken, poison: r.poisoned, mod: mod, alloc: e("alloc"), free: e("free"), start: e("resolve_process_start"),
 		resume: e("resolve_process_resume"), discard: e("resolve_process_discard"), apply: e("apply_flags"),
-		flush: e("flush_logs"), eval: e("evaluate"), destroy: e("destroy_instance"),
+		track: e("track"), flush: e("flush_logs"), eval: e("evaluate"), destroy: e("destroy_instance"),
 	}
 	if r.module.Optional["observe_client_resolve_latency"] {
 		inst.latency = e("observe_client_resolve_latency")
@@ -451,8 +451,16 @@ func (e *ResolveError) Error() string {
 	return fmt.Sprintf("resolve rejected (%v): %s", e.Code, e.Message)
 }
 
-// applyUnknownClient is apply_flags' status for a client secret that matches no client.
+// applyUnknownClient is apply_flags' and track's status for a client secret that matches no client.
 const applyUnknownClient = 4
+
+// trackStatuses are track's status codes beyond 0 (ok) and applyUnknownClient, which maps to
+// ResolveError.
+var trackStatuses = map[int32]string{
+	1: "invalid request",
+	5: "out of memory",
+	6: "too large",
+}
 
 // ApplyFlags forwards a serialized ApplyFlagsRequest.
 func (r *Resolver) ApplyFlags(ctx context.Context, req []byte) error {
@@ -472,6 +480,34 @@ func (r *Resolver) ApplyFlags(ctx context.Context, req []byte) error {
 			return &ResolveError{Code: wasmpb.ResolveProcessResponse_Error_UNAUTHENTICATED, Message: "client secret matches no client"}
 		default:
 			return fmt.Errorf("apply_flags failed with status %d", status)
+		}
+	})
+}
+
+// Track forwards a serialized TrackRequest. The module stores the events in its log region, and
+// they are delivered with the flag logs through Config.WriteLogs, sharing its high-water flush.
+// A request without events is a no-op.
+func (r *Resolver) Track(ctx context.Context, req []byte) error {
+	return r.with(ctx, func(ctx context.Context, inst *instance) error {
+		arg, err := inst.write(ctx, req)
+		if err != nil {
+			return err
+		}
+		res, err := inst.call(ctx, inst.track, arg)
+		if err != nil {
+			return err
+		}
+		switch status := int32(res); status {
+		case 0:
+			return nil
+		case applyUnknownClient:
+			return &ResolveError{Code: wasmpb.ResolveProcessResponse_Error_UNAUTHENTICATED, Message: "client secret matches no client"}
+		default:
+			msg, ok := trackStatuses[status]
+			if !ok {
+				msg = "unknown"
+			}
+			return fmt.Errorf("track failed with status %d (%s)", status, msg)
 		}
 	})
 }

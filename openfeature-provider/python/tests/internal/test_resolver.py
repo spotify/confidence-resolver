@@ -348,6 +348,11 @@ def test_write_logs_failure_is_reported_and_acked(make, flag_request):
         raise RuntimeError("queue gone")
 
     r = make(write_logs=write_logs, report_failure=failures.append)
+    # Warm up first: the module allocates its log region lazily on the first event written
+    # (retained, unlike the per-payload buffers), so the baseline must follow it.
+    r.evaluate(flag_request("warm", "flags/plain"), [], no_records)
+    r.flush_logs()
+    failures.clear()
     before = allocated_bytes(r)
     r.evaluate(flag_request("u1", "flags/plain"), [], no_records)
     r.flush_logs()
