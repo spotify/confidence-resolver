@@ -201,6 +201,14 @@ describe('app', () => {
       events: { eventName: 'purchased' },
     });
     expect(res.status).toBe(400);
+    // A null body and a null event are the same wrong shape, answered the same way.
+    const nullBody = await call('POST', '/v1/events:track', 'null');
+    expect(nullBody.status).toBe(400);
+    const nullEvent = await call('POST', '/v1/events:track', {
+      clientSecret: 'test-secret',
+      events: [null],
+    });
+    expect(nullEvent.status).toBe(400);
     resolver.flushLogs({ waitUntil: () => {} });
     expect(logs).toHaveLength(0);
   });

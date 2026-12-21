@@ -108,19 +108,16 @@ async function apply(config: AppConfig, request: Request, ctx: Context): Promise
 async function track(config: AppConfig, request: Request, ctx: Context): Promise<Response> {
   // fromJSON silently turns a non-array `events` into an empty one, which the module treats as a
   // successful no-op — rejecting the wrong shape here keeps that from swallowing a whole batch.
-  let body: unknown;
+  // Inside parse's callback a null body, a non-array field and a null element all answer 400.
+  const parsed = await parse(request, (json: unknown) => {
+    if (json === null || typeof json !== 'object' || !Array.isArray((json as { events?: unknown }).events)) {
+      throw new Error('events must be an array');
+    }
+    return TrackRequest.fromJSON(json);
+  });
+  if (parsed instanceof Response) return parsed;
   try {
-    body = await request.json();
-  } catch (error) {
-    return new Response(`Invalid request payload: ${error instanceof Error ? error.message : String(error)}`, {
-      status: 400,
-    });
-  }
-  if (!Array.isArray((body as { events?: unknown }).events)) {
-    return new Response('Invalid request payload: events must be an array', { status: 400 });
-  }
-  try {
-    config.resolver.track(TrackRequest.fromJSON(body), ctx);
+    config.resolver.track(parsed, ctx);
   } catch (error) {
     return failure(config, error);
   }
