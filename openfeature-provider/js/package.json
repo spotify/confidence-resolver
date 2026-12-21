@@ -8,6 +8,7 @@
     "/README.md",
     "/README-REACT.md",
     "/README-VUE.md",
+    "/README-SVELTE.md",
     "/CHANGELOG.md",
     "/LICENSE"
   ],
@@ -32,6 +33,11 @@
     "./vue": {
       "types": "./dist/vue.d.ts",
       "default": "./dist/vue.js"
+    },
+    "./svelte": {
+      "types": "./dist/svelte.svelte.d.ts",
+      "svelte": "./dist/svelte.svelte.js",
+      "default": "./dist/svelte.svelte.js"
     },
     "./pages-router/server": {
       "types": "./dist/pages-router/server.d.ts",
@@ -67,6 +73,7 @@
     "@openfeature/core": "^1.9.0",
     "@openfeature/server-sdk": "^1.19.0",
     "@spotify/prettier-config": "^15.0.0",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/react": "^16.3.2",
     "@types/debug": "^4",
@@ -82,9 +89,11 @@
     "react": "^19",
     "react-dom": "^19.2.3",
     "rolldown": "1.0.0-beta.38",
+    "svelte": "^5",
     "ts-proto": "^2.18.5",
     "tsdown": "0.15.1",
     "typescript": "^5.9.3",
+    "vite": "^8.4.2",
     "vitest": "^4.1.7",
     "vue": "^3.5"
   },
@@ -93,6 +102,7 @@
     "debug": "^4.4.3",
     "next": ">=13.0.0",
     "react": "^18.0.0 || ^19.0.0",
+    "svelte": "^5.0.0",
     "vue": "^3.3.0"
   },
   "peerDependenciesMeta": {
@@ -106,6 +116,9 @@
       "optional": true
     },
     "react": {
+      "optional": true
+    },
+    "svelte": {
       "optional": true
     },
     "vue": {

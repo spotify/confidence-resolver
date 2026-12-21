@@ -17,6 +17,7 @@ flags locally for minimal latency.
 - **Exposure logging** and resolve analytics, batched to the Confidence backend.
 - **[React integration](./README-REACT.md)** for the Next.js App Router and Pages Router, React Router, TanStack Start and other frameworks that render React on the server.
 - **[Vue and Nuxt integration](./README-VUE.md)**, including Cloudflare Workers through a remote resolver.
+- **[Svelte and SvelteKit integration](./README-SVELTE.md)**.
 
 Not yet supported in this version: event tracking (`track()` logs a warning once and does nothing).
 
