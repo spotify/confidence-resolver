@@ -281,6 +281,15 @@ class Engine:
         finally:
             g.unpin()
 
+    def track(self, request: bytes) -> None:
+        """Forwards a serialized TrackRequest to the current module; its events are
+        delivered with the module's flag logs."""
+        g = self._acquire()
+        try:
+            g.resolver.track(request)
+        finally:
+            g.unpin()
+
     def _acquire(self) -> _Generation:
         """Returns the current generation, pinned. The caller must unpin it."""
         while True:

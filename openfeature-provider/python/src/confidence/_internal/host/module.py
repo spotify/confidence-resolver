@@ -34,6 +34,7 @@ REQUIRED_EXPORTS: dict[str, _Sig] = {
     "resolve_process_discard": (("i32",), ()),
     "evaluate": (("i64", "i64"), ("i64",)),
     "apply_flags": (("i64",), ("i32",)),
+    "track": (("i64",), ("i32",)),
     "flush_logs": ((), ()),
     "ack_logs": (("i64",), ()),
 }

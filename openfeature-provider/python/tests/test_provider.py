@@ -6,6 +6,7 @@ import pytest
 from openfeature.evaluation_context import EvaluationContext
 from openfeature.exception import ErrorCode, GeneralError, ProviderFatalError
 from openfeature.flag_evaluation import Reason
+from openfeature.track import TrackingEventDetails
 
 from confidence import (
     ConfidenceProvider,
@@ -205,13 +206,43 @@ async def test_async_evaluations(provider):
     assert obj.value["nested"] == {"label": "inner"}
 
 
-def test_track_warns_once_and_does_nothing(provider, caplog):
+def test_track_delivers_events_with_the_flag_logs(backend):
+    p = make_provider(backend)
+    p.initialize(EvaluationContext())
+    p.track(
+        "purchased",
+        EvaluationContext("user-1", {"email": "user@example.com"}),
+        TrackingEventDetails(9.99, {"sku": "abc"}),
+    )
+    # An explicit 0 stays a value; a value-less event goes out without one.
+    p.track("seen-page", EvaluationContext("user-2"), TrackingEventDetails(0))
+    p.track("background-tick")
+    p.shutdown()
+    records = [r for req in backend.logs() for r in req.tracked_events]
+    assert len(records) == 3
+
+    first = records[0]
+    assert first.context.fields["targeting_key"].string_value == "user-1"
+    assert first.context.fields["email"].string_value == "user@example.com"
+    event = first.events[0]
+    assert event.event_definition == "eventDefinitions/purchased"
+    assert event.payload.fields["value"].number_value == 9.99
+    assert event.payload.fields["sku"].string_value == "abc"
+    assert event.event_time.seconds > 0  # the module stamps its current time
+
+    second = records[1]
+    assert second.context.fields["targeting_key"].string_value == "user-2"
+    assert second.events[0].payload.fields["value"].number_value == 0
+
+    third = records[2]
+    assert third.events[0].event_definition == "eventDefinitions/background-tick"
+    assert "value" not in third.events[0].payload.fields
+
+
+def test_track_failure_is_logged_not_raised(provider, caplog):
     with caplog.at_level(logging.WARNING, logger="confidence-test"):
-        provider.track("event")
-        provider.track("event")
-    assert [r.getMessage() for r in caplog.records].count(
-        "track() is not supported and does nothing"
-    ) == 1
+        provider.track("event", None, TrackingEventDetails("not-a-number", {}))
+    assert any("track failed" in r.getMessage() for r in caplog.records)
 
 
 def test_initialize_raises_fatal_for_a_terminal_error(backend):

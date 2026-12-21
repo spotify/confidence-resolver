@@ -27,8 +27,15 @@ from .module import ENGINE, PAGE_SIZE, Module
 
 DEFAULT_MAX_MEMORY_BYTES = 64 << 20
 
-# apply_flags' status for a client secret that matches no client.
-_APPLY_UNKNOWN_CLIENT = 4
+# apply_flags' and track's status for a client secret that matches no client.
+_UNKNOWN_CLIENT = 4
+
+# Track's status codes beyond 0 (ok) and _UNKNOWN_CLIENT, which maps to ResolveError.
+_TRACK_STATUSES: dict[int, str] = {
+    1: "invalid request",
+    5: "out of memory",
+    6: "too large",
+}
 
 ReadFn = Callable[[list[RecordT]], Iterable[RecordT]]
 """Answers a suspended resolve's materialization reads. Omitted records are absent."""
@@ -169,6 +176,7 @@ class Resolver:
         self._discard_fn = func("resolve_process_discard")
         self._eval = func("evaluate")
         self._apply = func("apply_flags")
+        self._track = func("track")
         self._flush = func("flush_logs")
         self._unpack_bitsets = optional("unpack_bitsets")
         self._latency = optional("observe_client_resolve_latency")
@@ -201,13 +209,33 @@ class Resolver:
         """Forwards a serialized ApplyFlagsRequest."""
         with self._entered():
             status = self._call(self._apply, self._write(request))
-        if status == _APPLY_UNKNOWN_CLIENT:
+        if status == _UNKNOWN_CLIENT:
             raise ResolveError(
                 wasm_pb.ResolveProcessResponse.Error.UNAUTHENTICATED,
                 "client secret matches no client",
             )
         if status != 0:
             raise HostError(f"apply_flags failed with status {status}")
+
+    @_reraise_interrupt
+    def track(self, request: bytes) -> None:
+        """Forwards a serialized TrackRequest.
+
+        The module stores the events in its log region, and they are delivered with the
+        flag logs through ``write_logs``, sharing its high-water flush. A request without
+        events is a no-op.
+        """
+        with self._entered():
+            status = self._call(self._track, self._write(request))
+        if status == _UNKNOWN_CLIENT:
+            raise ResolveError(
+                wasm_pb.ResolveProcessResponse.Error.UNAUTHENTICATED,
+                "client secret matches no client",
+            )
+        if status != 0:
+            raise HostError(
+                f"track failed with status {status} ({_TRACK_STATUSES.get(status, 'unknown')})"
+            )
 
     @_reraise_interrupt
     def flush_logs(self) -> None:
