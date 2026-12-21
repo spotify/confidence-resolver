@@ -4,6 +4,7 @@ import { dedupeFilter } from '../host/filter';
 import { Resolver } from '../host/resolver';
 import { LogFlusher } from '../logs/flusher';
 import { KvMaterializationStore } from '../materialization/kv-store';
+import { WriteFlagLogsRequest } from '../proto/confidence/flags/wasm/v1/api';
 import { FakeKv } from '../testutil/fake-kv';
 import { createApp } from './app';
 import { decryptToken, encryptToken, importTokenKey } from './token';
@@ -156,6 +157,39 @@ describe('app', () => {
   it('rejects an unknown client secret with 401', async () => {
     const { call } = await newApp();
     const res = await call('POST', '/v1/flags:resolve', { ...resolveBody('flags/plain'), clientSecret: 'nope' });
+    expect(res.status).toBe(401);
+  });
+
+  it('tracks events for remote SDKs, delivered with the flag logs', async () => {
+    const { call, resolver, logs } = await newApp();
+    const res = await call('POST', '/v1/events:track', {
+      clientSecret: 'test-secret',
+      context: { targeting_key: 'user-1', email: 'user@example.com' },
+      events: [
+        { eventName: 'purchased', value: 9.99, data: { sku: 'abc' } },
+        { eventName: 'seen-page', value: 0 },
+      ],
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({});
+    resolver.flushLogs({ waitUntil: () => {} });
+    const records = logs.flatMap(b => WriteFlagLogsRequest.decode(b).trackedEvents);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      context: { targeting_key: 'user-1', email: 'user@example.com' },
+      events: [
+        { eventDefinition: 'eventDefinitions/purchased', payload: { value: 9.99, sku: 'abc' } },
+        { eventDefinition: 'eventDefinitions/seen-page', payload: { value: 0 } },
+      ],
+    });
+  });
+
+  it('rejects a track request with an unknown client secret with 401', async () => {
+    const { call } = await newApp();
+    const res = await call('POST', '/v1/events:track', {
+      clientSecret: 'nope',
+      events: [{ eventName: 'purchased' }],
+    });
     expect(res.status).toBe(401);
   });
 

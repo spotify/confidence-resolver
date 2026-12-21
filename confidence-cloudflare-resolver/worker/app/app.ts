@@ -3,6 +3,7 @@
 //
 //   POST /v1/flags:resolve     ResolveFlagsRequest → ResolveFlagsResponse
 //   POST /v1/flags:apply       ApplyFlagsRequest → ApplyFlagsResponse
+//   POST /v1/events:track      TrackRequest → {}; the module stores the events with its flag logs
 //   POST /v1/telemetry:upload  accepted and ignored, as before
 //   GET  /v1/state:etag        { etag, version, memoryBytes } of the deployed module, warmed
 //   OPTIONS *                  CORS preflight
@@ -12,7 +13,7 @@ import { ResolveError } from '../host/resolver';
 import type { LogFlusher } from '../logs/flusher';
 import { ApplyFlagsRequest, ApplyFlagsResponse } from '../proto/confidence/flags/resolver/v1/api';
 import { ResolveFlagsRequest, ResolveFlagsResponse } from '../proto/confidence/flags/resolver/v1/types';
-import { ResolveProcessResponse_Error_Code } from '../proto/confidence/flags/wasm/v1/api';
+import { ResolveProcessResponse_Error_Code, TrackRequest } from '../proto/confidence/flags/wasm/v1/api';
 import { decryptToken, encryptToken, InvalidTokenError } from './token';
 
 export interface AppConfig {
@@ -60,6 +61,8 @@ async function route(config: AppConfig, request: Request, ctx: Context): Promise
         return resolve(config, request, ctx);
       case '/v1/flags:apply':
         return apply(config, request, ctx);
+      case '/v1/events:track':
+        return track(config, request, ctx);
       case '/v1/telemetry:upload':
         return new Response('', { status: 200 });
     }
@@ -95,6 +98,22 @@ async function apply(config: AppConfig, request: Request, ctx: Context): Promise
     }
   }
   return Response.json(ApplyFlagsResponse.toJSON({}));
+}
+
+/**
+ * Tracks events for remote SDKs, as the track-events plan's wire format: the TrackRequest goes to
+ * the module's track export unchanged, and its events are delivered with the flag logs. Clients
+ * need not batch — a web client can send one event per beacon.
+ */
+async function track(config: AppConfig, request: Request, ctx: Context): Promise<Response> {
+  const parsed = await parse(request, TrackRequest.fromJSON);
+  if (parsed instanceof Response) return parsed;
+  try {
+    config.resolver.track(parsed, ctx);
+  } catch (error) {
+    return failure(config, error);
+  }
+  return Response.json({});
 }
 
 async function parse<T>(request: Request, fromJSON: (json: unknown) => T): Promise<T | Response> {
