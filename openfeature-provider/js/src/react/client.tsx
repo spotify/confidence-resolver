@@ -1,16 +1,21 @@
 'use client';
 
-import { createContext, useContext, useEffect, useCallback, useRef } from 'react';
+import { createContext, useContext, useEffect, useCallback, useMemo, useState } from 'react';
 import type { EvaluationDetails, FlagValue } from '@openfeature/core';
 import type FlagBundleType from '../flag-bundle';
 import * as FlagBundle from '../flag-bundle';
 import { devWarn } from '../util';
 import { ErrorCode } from '../types';
-import { publishFlagEvaluation } from '../flag-evaluation-global';
+import {
+  type ApplyFn,
+  DEFAULT_APPLY_PATH,
+  createAppliedTracker,
+  createHttpApply,
+  evaluateFlag,
+  exposeFlag,
+} from '../client/core';
 
 type FlagBundle = FlagBundleType;
-
-type ApplyFn = (flagName: string) => Promise<void>;
 
 interface ConfidenceContextValue {
   bundle: FlagBundle;
@@ -34,17 +39,13 @@ export function ConfidenceClientProvider({
   apply,
   children,
 }: ConfidenceClientProviderProps): React.ReactElement {
-  const appliedFlags = useRef(new Set<string>());
+  // useState, not useMemo: React may drop memoized values, which would re-send exposures.
+  const [applied] = useState(createAppliedTracker);
+  const resolveId = bundle.resolveId;
 
   const filteredApply = useCallback<ApplyFn>(
-    (flagName: string) => {
-      if (appliedFlags.current.has(flagName)) {
-        return Promise.resolve();
-      }
-      appliedFlags.current.add(flagName);
-      return apply(flagName);
-    },
-    [apply],
+    (flagName: string) => (applied.first(resolveId, flagName) ? apply(flagName) : Promise.resolve()),
+    [applied, resolveId, apply],
   );
 
   return <ConfidenceContext.Provider value={{ bundle, apply: filteredApply }}>{children}</ConfidenceContext.Provider>;
@@ -63,8 +64,6 @@ export interface ClientEvaluationDetails<T extends FlagValue> extends Evaluation
   /** Function to manually log exposure. No-op if already auto-exposed or if called multiple times. */
   expose: () => void;
 }
-
-const DEFAULT_APPLY_PATH = '/api/confidence/apply';
 
 export interface ConfidenceBundleProviderProps {
   /**
@@ -88,34 +87,7 @@ export function ConfidenceBundleProvider({
   children,
 }: ConfidenceBundleProviderProps): React.ReactElement {
   const resolveToken = bundle?.resolveToken;
-
-  const apply = useCallback(
-    async (flagName: string) => {
-      if (!resolveToken) return;
-      try {
-        const res = await fetch(apiPath, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ resolveToken, flagName }),
-          keepalive: true,
-        });
-        // Not devWarn: bundlers replace process.env.NODE_ENV, but `process` itself is undefined in Vite browsers.
-        if (!res.ok && process.env.NODE_ENV !== 'production') {
-          // eslint-disable-next-line no-console
-          console.warn(
-            `[Confidence] apply failed: ${res.status} ${res.statusText}. ` +
-              `Mount handleApplyRequest (or applyHandler in Next.js) at ${apiPath} and ensure a ConfidenceServerProviderLocal is registered.`,
-          );
-        }
-      } catch (err) {
-        if (process.env.NODE_ENV !== 'production') {
-          // eslint-disable-next-line no-console
-          console.warn('[Confidence] apply request failed:', err);
-        }
-      }
-    },
-    [resolveToken, apiPath],
-  );
+  const apply = useMemo(() => createHttpApply(resolveToken, apiPath), [resolveToken, apiPath]);
 
   if (!bundle) return <>{children}</>;
   return (
@@ -214,22 +186,16 @@ export function useFlagDetails<T extends FlagValue>(
       ErrorCode.GENERAL,
       'useFlagDetails called without a parent ConfidenceBundleProvider or ConfidenceProvider',
     );
-  // Parse dot notation: first part is flag name, rest is path within value
-  const [baseFlagName] = flagKey.split('.', 1);
-
-  const resolution = FlagBundle.resolve(bundle, flagKey, defaultValue);
+  const { flagName, ...resolution } = evaluateFlag(bundle, flagKey, defaultValue);
 
   const autoExpose = options?.expose !== false;
 
   // Internal function to actually log exposure
-  const doExpose = useCallback(() => {
-    if (resolution.shouldApply) {
-      ctx?.apply(baseFlagName);
-    }
-    if (resolution.variant) {
-      publishFlagEvaluation(`flags/${baseFlagName}`, resolution.variant, resolution.assignmentOrigin ?? '');
-    }
-  }, [ctx, baseFlagName, resolution.shouldApply, resolution.variant, resolution.assignmentOrigin]);
+  const { shouldApply, variant, assignmentOrigin } = resolution;
+  const doExpose = useCallback(
+    () => exposeFlag({ flagName, shouldApply, variant, assignmentOrigin }, ctx?.apply),
+    [ctx, flagName, shouldApply, variant, assignmentOrigin],
+  );
 
   // Auto exposure effect
   useEffect(() => {
