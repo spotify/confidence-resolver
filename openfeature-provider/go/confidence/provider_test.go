@@ -11,6 +11,7 @@ import (
 	"github.com/open-feature/go-sdk/openfeature"
 
 	"github.com/spotify/confidence-resolver/openfeature-provider/go/confidence/internal/s2wpb/resolverpb"
+	"github.com/spotify/confidence-resolver/openfeature-provider/go/confidence/internal/s2wpb/wasmpb"
 	"github.com/spotify/confidence-resolver/openfeature-provider/go/confidence/internal/testutil"
 )
 
@@ -168,6 +169,44 @@ func TestDeferredApply(t *testing.T) {
 	p.Shutdown()
 	if n := assigned(b); n != 1 {
 		t.Errorf("%d exposures logged after a deferred apply, want 1", n)
+	}
+}
+
+func TestTrack(t *testing.T) {
+	p, b := started(t, nil)
+	p.Track(context.Background(), "purchased", openfeature.NewEvaluationContext("user-1", map[string]any{
+		"email": "user@example.com",
+	}), openfeature.NewTrackingEventDetails(9.99).Add("sku", "abc"))
+	// The Go TrackingEventDetails zero value is indistinguishable from an explicit 0, so a value
+	// is only attached when non-zero; track one without a value and check it goes out without.
+	p.Track(context.Background(), "seen-page", openfeature.NewEvaluationContext("user-2", nil), openfeature.TrackingEventDetails{})
+	p.Shutdown()
+	var records []*wasmpb.TrackedEvents
+	for _, req := range b.Logs() {
+		records = append(records, req.GetTrackedEvents()...)
+	}
+	if len(records) != 2 {
+		t.Fatalf("%d tracked-event records ingested, want 2", len(records))
+	}
+	if got := records[0].GetContext().GetFields()["targeting_key"].GetStringValue(); got != "user-1" {
+		t.Errorf("first record targeting_key = %q, want user-1", got)
+	}
+	if got := records[0].GetContext().GetFields()["email"].GetStringValue(); got != "user@example.com" {
+		t.Errorf("first record email = %q, want user@example.com", got)
+	}
+	first, second := records[0].GetEvents(), records[1].GetEvents()
+	if len(first) != 1 || first[0].GetEventDefinition() != "eventDefinitions/purchased" {
+		t.Fatalf("first record events = %v", first)
+	}
+	payload := first[0].GetPayload().GetFields()
+	if payload["value"].GetNumberValue() != 9.99 || payload["sku"].GetStringValue() != "abc" {
+		t.Errorf("first payload = %v, want value 9.99 and sku abc", payload)
+	}
+	if len(second) != 1 || second[0].GetEventDefinition() != "eventDefinitions/seen-page" {
+		t.Fatalf("second record events = %v", second)
+	}
+	if v, ok := second[0].GetPayload().GetFields()["value"]; ok && v != nil {
+		t.Errorf("second payload = %v, want no value field", second[0].GetPayload().GetFields())
 	}
 }
 

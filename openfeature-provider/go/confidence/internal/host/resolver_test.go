@@ -144,10 +144,91 @@ func TestUnknownClient(t *testing.T) {
 	}
 }
 
+func TestTrack(t *testing.T) {
+	bothEngines(t, func(t *testing.T, interp bool) {
+		sink := &logSink{}
+		r := newResolver(t, interp, Config{WriteLogs: sink.write})
+		ctx := context.Background()
+		b, err := proto.Marshal(&wasmpb.TrackRequest{
+			ClientSecret: "test-secret",
+			Context: &structpb.Struct{Fields: map[string]*structpb.Value{
+				"targeting_key": structpb.NewStringValue("u1"),
+			}},
+			Events: []*wasmpb.TrackEvent{{
+				EventName: "purchased", Value: proto.Float64(9.99),
+				Data: &structpb.Struct{Fields: map[string]*structpb.Value{"sku": structpb.NewStringValue("abc")}},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Track(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.FlushLogs(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(sink.tracked) != 1 {
+			t.Fatalf("%d tracked-event records flushed, want 1", len(sink.tracked))
+		}
+		rec := sink.tracked[0]
+		if got := rec.GetContext().GetFields()["targeting_key"].GetStringValue(); got != "u1" {
+			t.Errorf("context targeting_key = %q, want u1", got)
+		}
+		events := rec.GetEvents()
+		if len(events) != 1 || events[0].GetEventDefinition() != "eventDefinitions/purchased" {
+			t.Fatalf("events = %v, want one eventDefinitions/purchase", events)
+		}
+		payload := events[0].GetPayload().GetFields()
+		if payload["value"].GetNumberValue() != 9.99 || payload["sku"].GetStringValue() != "abc" {
+			t.Errorf("payload = %v, want value 9.99 and sku abc", payload)
+		}
+		if events[0].GetEventTime() == nil {
+			t.Error("no event time; the module should have stamped its current time")
+		}
+	})
+}
+
+func TestTrackKeepsExplicitZeroValue(t *testing.T) {
+	sink := &logSink{}
+	r := newResolver(t, false, Config{WriteLogs: sink.write})
+	b, err := proto.Marshal(&wasmpb.TrackRequest{ClientSecret: "test-secret",
+		Events: []*wasmpb.TrackEvent{{EventName: "x", Value: proto.Float64(0)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Track(context.Background(), b); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.FlushLogs(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(sink.tracked) != 1 || len(sink.tracked[0].GetEvents()) != 1 {
+		t.Fatalf("tracked = %v, want one event", sink.tracked)
+	}
+	if v := sink.tracked[0].GetEvents()[0].GetPayload().GetFields()["value"].GetNumberValue(); v != 0 {
+		t.Errorf("payload value = %v, want an explicit 0", v)
+	}
+}
+
+func TestTrackUnknownClient(t *testing.T) {
+	r := newResolver(t, false, Config{})
+	b, err := proto.Marshal(&wasmpb.TrackRequest{ClientSecret: "nope", Events: []*wasmpb.TrackEvent{{EventName: "x"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = r.Track(context.Background(), b)
+	var re *ResolveError
+	if !errors.As(err, &re) || re.Code != wasmpb.ResolveProcessResponse_Error_UNAUTHENTICATED {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 type logSink struct {
 	mu       sync.Mutex
 	batches  int
 	assigned int
+	tracked  []*wasmpb.TrackedEvents
 }
 
 func (s *logSink) write(b []byte) {
@@ -161,6 +242,7 @@ func (s *logSink) write(b []byte) {
 	for _, fa := range req.GetFlagAssigned() {
 		s.assigned += len(fa.GetFlags())
 	}
+	s.tracked = append(s.tracked, req.GetTrackedEvents()...)
 }
 
 func TestConcurrentResolvesAndLogs(t *testing.T) {

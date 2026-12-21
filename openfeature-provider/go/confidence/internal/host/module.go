@@ -49,6 +49,7 @@ var requiredExports = map[string]signature{
 	"resolve_process_resume":  sig(in(i32, i64), i64),
 	"resolve_process_discard": sig(in(i32)),
 	"apply_flags":             sig(in(i64), i32),
+	"track":                   sig(in(i64), i32),
 	"flush_logs":              sig(in()),
 	"ack_logs":                sig(in(i64)),
 	"destroy_instance":        sig(in()),

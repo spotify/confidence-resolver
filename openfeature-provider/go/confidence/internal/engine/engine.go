@@ -415,6 +415,17 @@ func (e *Engine) ApplyFlags(ctx context.Context, req []byte) error {
 	return g.resolver.ApplyFlags(ctx, req)
 }
 
+// Track forwards a serialized TrackRequest to the current module; its events are delivered with
+// the module's flag logs.
+func (e *Engine) Track(ctx context.Context, req []byte) error {
+	g, err := e.acquire()
+	if err != nil {
+		return err
+	}
+	defer g.mu.RUnlock()
+	return g.resolver.Track(ctx, req)
+}
+
 func (e *Engine) flush() {
 	g, err := e.acquire()
 	if err != nil {

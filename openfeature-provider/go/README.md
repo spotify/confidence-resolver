@@ -15,9 +15,9 @@ A high-performance OpenFeature provider for [Confidence](https://confidence.spot
 - **Low Latency**: No network calls during flag evaluation
 - **Automatic Sync**: Picks up new flag modules as flags change
 - **Exposure Logging**: Exposure logging and resolve analytics
+- **Event Tracking**: `Track()` stores custom events in the flag module; they are delivered with
+  its flag logs, with no separate event queue or sender
 - **OpenFeature Compatible**: Works with the standard OpenFeature Go SDK
-
-Not yet supported in this version: event tracking (`Track()`).
 
 ## Installation
 
