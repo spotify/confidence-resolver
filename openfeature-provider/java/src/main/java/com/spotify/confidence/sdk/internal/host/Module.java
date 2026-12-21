@@ -43,17 +43,20 @@ public final class Module {
           "schema_filter.seen", sig(List.of(ValType.I64), List.of(ValType.I32)));
 
   private static final Map<String, FunctionType> REQUIRED_EXPORTS =
-      Map.of(
-          "alloc", sig(List.of(ValType.I32), List.of(ValType.I32)),
-          "free", sig(List.of(ValType.I32), List.of()),
-          "resolve_process_start", sig(List.of(ValType.I64), List.of(ValType.I64)),
-          "resolve_process_resume", sig(List.of(ValType.I32, ValType.I64), List.of(ValType.I64)),
-          "resolve_process_discard", sig(List.of(ValType.I32), List.of()),
-          "apply_flags", sig(List.of(ValType.I64), List.of(ValType.I32)),
-          "flush_logs", sig(List.of(), List.of()),
-          "ack_logs", sig(List.of(ValType.I64), List.of()),
-          "destroy_instance", sig(List.of(), List.of()),
-          "evaluate", sig(List.of(ValType.I64, ValType.I64), List.of(ValType.I64)));
+      Map.ofEntries(
+          Map.entry("alloc", sig(List.of(ValType.I32), List.of(ValType.I32))),
+          Map.entry("free", sig(List.of(ValType.I32), List.of())),
+          Map.entry("resolve_process_start", sig(List.of(ValType.I64), List.of(ValType.I64))),
+          Map.entry(
+              "resolve_process_resume",
+              sig(List.of(ValType.I32, ValType.I64), List.of(ValType.I64))),
+          Map.entry("resolve_process_discard", sig(List.of(ValType.I32), List.of())),
+          Map.entry("apply_flags", sig(List.of(ValType.I64), List.of(ValType.I32))),
+          Map.entry("track", sig(List.of(ValType.I64), List.of(ValType.I32))),
+          Map.entry("flush_logs", sig(List.of(), List.of())),
+          Map.entry("ack_logs", sig(List.of(ValType.I64), List.of())),
+          Map.entry("destroy_instance", sig(List.of(), List.of())),
+          Map.entry("evaluate", sig(List.of(ValType.I64, ValType.I64), List.of(ValType.I64))));
 
   private static final Map<String, FunctionType> OPTIONAL_EXPORTS =
       Map.of(

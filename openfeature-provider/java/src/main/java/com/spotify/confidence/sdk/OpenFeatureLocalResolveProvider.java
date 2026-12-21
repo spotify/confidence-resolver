@@ -8,6 +8,8 @@ import com.spotify.confidence.flags.resolver.v1.SdkId;
 import com.spotify.confidence.flags.types.v1.FlagSchema;
 import com.spotify.confidence.flags.wasm.v1.EvaluateRequest;
 import com.spotify.confidence.flags.wasm.v1.ResolutionDetails;
+import com.spotify.confidence.flags.wasm.v1.TrackEvent;
+import com.spotify.confidence.flags.wasm.v1.TrackRequest;
 import com.spotify.confidence.sdk.OpenFeatureValueMapper.EncodedDefault;
 import com.spotify.confidence.sdk.internal.engine.Engine;
 import com.spotify.confidence.sdk.internal.engine.EngineClosedException;
@@ -276,7 +278,28 @@ public class OpenFeatureLocalResolveProvider implements FeatureProvider {
   @Override
   public void track(
       String trackingEventName, EvaluationContext context, TrackingEventDetails details) {
-    logger.warn("event tracking is not supported by the local resolver provider yet");
+    try {
+      TrackEvent.Builder event = TrackEvent.newBuilder().setEventName(trackingEventName);
+      if (details != null) {
+        // An explicit 0 stays a value: getValue is Optional, not a boxed zero.
+        details.getValue().ifPresent(v -> event.setValue(v.doubleValue()));
+        if (!details.isEmpty()) {
+          event.setData(OpenFeatureValueMapper.toProtoData(details.asMap()));
+        }
+      }
+      TrackRequest request =
+          TrackRequest.newBuilder()
+              .setClientSecret(clientSecret)
+              .setSdk(SDK)
+              .setContext(OpenFeatureValueMapper.toProtoContext(context))
+              .addEvents(event)
+              .build();
+      engine.track(request.toByteArray());
+    } catch (NotReadyException | EngineClosedException e) {
+      logger.warn("Failed to track event '{}': {}", trackingEventName, e.getMessage());
+    } catch (RuntimeException e) {
+      logger.warn("Failed to track event '{}'", trackingEventName, e);
+    }
   }
 
   // ---------------------------------------------------------------- evaluation
