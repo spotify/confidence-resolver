@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { WriteFlagLogsRequest } from '../proto/confidence/flags/wasm/v1/api';
 import { DEFAULT_INGEST_URL, Shipper } from './shipper';
 
 function newShipper(responses: (Response | Error | Promise<Response>)[], options: { maxPending?: number } = {}) {
@@ -20,16 +21,24 @@ function newShipper(responses: (Response | Error | Promise<Response>)[], options
 }
 
 describe('Shipper', () => {
-  it('posts each batch verbatim with its log token', async () => {
+  it('posts each batch with the host send time and its log token', async () => {
     const { shipper, calls, failures } = newShipper([]);
-    const batch = new Uint8Array([1, 2, 3]);
+    const batch = WriteFlagLogsRequest.encode(WriteFlagLogsRequest.fromPartial({ telemetry: [{}] })).finish();
+    const before = Date.now();
     await shipper.send(batch, 'tok-1');
     await shipper.send(batch, 'tok-2');
     expect(calls).toHaveLength(2);
     expect(calls[0]?.url).toBe(DEFAULT_INGEST_URL);
     expect(calls.map(c => c.headers.get('Authorization'))).toEqual(['Bearer tok-1', 'Bearer tok-2']);
     expect(calls[0]?.headers.get('Content-Type')).toBe('application/x-protobuf');
-    expect(calls[0]?.body).toBe(batch);
+    // The batch rides on the same WriteFlagLogsRequest as the send time (protobuf concatenation),
+    // stamped at each attempt so ingestion can correct host clock skew.
+    for (const call of calls) {
+      const sent = WriteFlagLogsRequest.decode(call.body!);
+      expect(sent.telemetry).toHaveLength(1); // the batch, merged with the stamp
+      expect(sent.sendTime!.getTime()).toBeGreaterThanOrEqual(before);
+      expect(sent.sendTime!.getTime()).toBeLessThanOrEqual(Date.now());
+    }
     expect(failures).toEqual([]);
   });
 
