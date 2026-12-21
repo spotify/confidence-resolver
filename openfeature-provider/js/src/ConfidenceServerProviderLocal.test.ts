@@ -85,9 +85,11 @@ describe('ConfidenceServerProviderLocal', () => {
     expect((await provider.resolveObjectEvaluation('plain', { enabled: 'x' } as JsonObject, ctx)).errorCode).toBe(
       ErrorCode.TYPE_MISMATCH,
     );
-    expect(
-      (await provider.resolveObjectEvaluation('plain', { missing: 1 } as JsonObject, ctx)).errorCode,
-    ).toBeUndefined();
+    const kept = await provider.resolveObjectEvaluation('plain', { missing: 1 } as JsonObject, ctx);
+    expect(kept.errorCode).toBeUndefined();
+    // The undeclared field falls to the merge: the caller's default value survives alongside the
+    // flag's own fields.
+    expect(kept.value).toMatchObject({ missing: 1, enabled: true, count: 42 });
   });
 
   it('reports type mismatches and unknown flags with the default', async () => {

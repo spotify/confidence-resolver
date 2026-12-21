@@ -206,7 +206,14 @@ func TestTrackKeepsExplicitZeroValue(t *testing.T) {
 	if len(sink.tracked) != 1 || len(sink.tracked[0].GetEvents()) != 1 {
 		t.Fatalf("tracked = %v, want one event", sink.tracked)
 	}
-	if v := sink.tracked[0].GetEvents()[0].GetPayload().GetFields()["value"].GetNumberValue(); v != 0 {
+	// Check the kind first: indexing a missing map key yields a nil value whose GetNumberValue
+	// is also 0, which would pass this assertion even with the value dropped.
+	v, ok := sink.tracked[0].GetEvents()[0].GetPayload().GetFields()["value"]
+	number, isNumber := v.GetKind().(*structpb.Value_NumberValue)
+	if !ok || !isNumber {
+		t.Fatalf("payload value = %v, want an explicit number 0", v)
+	}
+	if number.NumberValue != 0 {
 		t.Errorf("payload value = %v, want an explicit 0", v)
 	}
 }
