@@ -36,4 +36,7 @@ Rebuild a module whenever its state changes, and commit both files together. Rec
 revision here. (A module's `confidence.metadata` section carries the compiler Git SHA only for builds
 from a clean checkout.)
 
-Current modules: `basic.wasm` state-to-wasm `107bbc98`; `basic-st.wasm`, `intake.wasm` and `intake-st.wasm` compiler release 1.0.82.
+Current modules: all four from compiler release 1.0.110 (its output is byte-identical through
+1.0.116 — only dependency bumps since). Rebuilds need internal access to the compiler artifact;
+external contributors should treat the committed modules as canonical and ask a maintainer to
+regenerate them after a state change.
