@@ -56,6 +56,24 @@ message ResolverTelemetry {
   Counter module_traps = 14 [
     (label) = { name: "cause", enum_type: "confidence.flags.wasm.v1.ModuleTrapCause" }
   ];
+  // Events passed to track, by the outcome of their request: all events of a
+  // request share it. Rejected requests count their events too.
+  Counter track_events = 15 [
+    (label) = { name: "outcome", enum_type: "confidence.flags.wasm.v1.TrackOutcome" }
+  ];
+}
+
+enum TrackOutcome {
+  TRACK_OUTCOME_UNSPECIFIED = 0;
+  // Stored for delivery.
+  TRACK_OUTCOME_OK = 1;
+  // Rejected: an unknown client secret (counted without a client), a
+  // malformed request, an empty event name, or a context too deep.
+  TRACK_OUTCOME_INVALID = 2;
+  // Too large: a request over 64 KiB, or a record larger than one delivery.
+  TRACK_OUTCOME_DROPPED = 3;
+  // Failed because the module ran out of memory or had no log buffer for it.
+  TRACK_OUTCOME_RESOURCE_EXHAUSTED = 4;
 }
 
 enum ResolveOutcome {
@@ -67,6 +85,8 @@ enum ResolveOutcome {
   RESOLVE_OUTCOME_ERROR = 2;
   // A suspended resolve the host discarded instead of resuming.
   RESOLVE_OUTCOME_DISCARDED = 3;
+  // Failed because the module ran out of memory (Error RESOURCE_EXHAUSTED).
+  RESOLVE_OUTCOME_RESOURCE_EXHAUSTED = 4;
 }
 
 enum ModuleTrapCause {

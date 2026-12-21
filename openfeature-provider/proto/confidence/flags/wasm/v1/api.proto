@@ -12,6 +12,7 @@ import "confidence/flags/types/v1/types.proto";
 import "confidence/flags/wasm/v1/telemetry.proto";
 import "google/api/field_behavior.proto";
 import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
 
 // WASM resolve process API — suspend/resume protocol for materialization.
 
@@ -41,6 +42,8 @@ message ResolveProcessResponse {
     enum Code {
       CODE_UNSPECIFIED = 0;
       INVALID_ARGUMENT = 3;
+      // The module ran out of memory; the request may succeed when retried.
+      RESOURCE_EXHAUSTED = 8;
       UNAUTHENTICATED = 16;
     }
     Code code = 1;
@@ -57,6 +60,29 @@ message Materialization {
     string rule = 3;
     string variant = 4;
   }
+}
+
+// WASM track API — see plans/track-events.md. Also the request remote SDKs
+// send to a resolver service, which passes it to the track export unchanged.
+
+// One evaluation context and the events tracked against it. At most 64 KiB
+// serialized; larger requests are rejected.
+message TrackRequest {
+  string client_secret = 1;
+  confidence.flags.resolver.v1.Sdk sdk = 2 [(google.api.field_behavior) = OPTIONAL];
+  // As passed to resolve. The client's managed context is merged over it.
+  google.protobuf.Struct context = 3 [(google.api.field_behavior) = OPTIONAL];
+  repeated TrackEvent events = 4;
+}
+
+message TrackEvent {
+  // The event definition's id: the event goes to "eventDefinitions/{event_name}".
+  string event_name = 1 [(google.api.field_behavior) = REQUIRED];
+  // Unset means the module's current time.
+  google.protobuf.Timestamp event_time = 2 [(google.api.field_behavior) = OPTIONAL];
+  // Becomes the payload's "value" field, replacing one in data.
+  optional double value = 3;
+  google.protobuf.Struct data = 4 [(google.api.field_behavior) = OPTIONAL];
 }
 
 // WASM evaluate API — provider host interface (see plans/wasm-evaluate.md).
@@ -109,22 +135,39 @@ message WriteFlagLogsRequest {
   // holding it.
   repeated ResolverTelemetry telemetry = 5 [(google.api.field_behavior) = OPTIONAL];
 
-  // How ingestion should handle this request. Unset means the ingestion default.
-  // For concatenated encodings the last value on the wire wins, so a host that
-  // sets the mode must not append a fragment that sets it too.
-  LogMode log_mode = 6 [(google.api.field_behavior) = OPTIONAL];
+  // One record per track call.
+  repeated TrackedEvents tracked_events = 7 [(google.api.field_behavior) = OPTIONAL];
+
+  // Field 6 held log_mode, retired by konfidens/epx-flags-ingestion PR 102.
+  // The number is reserved so old senders that still emit it are never
+  // misparsed as a new field.
+  reserved 6;
+  reserved "log_mode";
+
+  // When the host sent this request, by the host's clock; ingestion compares
+  // it with its receive time to estimate clock skew. The module never writes
+  // it: the host appends it to each attempt, retries included, as the encoding
+  // of a WriteFlagLogsRequest holding only this field.
+  google.protobuf.Timestamp send_time = 8 [(google.api.field_behavior) = OPTIONAL];
 }
 
-// How epx-flags-ingestion handles a WriteFlagLogsRequest.
-enum LogMode {
-  // Not set. Ingestion falls back to its configured default (SHADOW today).
-  LOG_MODE_UNSPECIFIED = 0;
-  // Accept and drop. Nothing is persisted or exported.
-  LOG_MODE_NONE = 1;
-  // Write to the shadow destinations only.
-  LOG_MODE_SHADOW = 2;
-  // Write to the production destinations.
-  LOG_MODE_LIVE = 3;
+// The events of one track call. Ingestion publishes each event as
+// EventsService.PublishEvents would, with `context` inserted into its payload
+// as the "context" field (replacing one already there).
+message TrackedEvents {
+  confidence.flags.resolver.v1.events.ClientInfo client_info = 1;
+  // The request context after managed-context merge, without
+  // `_confidence_skip_apply`.
+  google.protobuf.Struct context = 2;
+  repeated Event events = 3;
+
+  // Wire-compatible with confidence.events.v1.Event; the payload holds the
+  // event's data and value but not the context.
+  message Event {
+    string event_definition = 1;
+    google.protobuf.Struct payload = 2;
+    google.protobuf.Timestamp event_time = 3;
+  }
 }
 
 message WriteLogsPayload {
