@@ -110,6 +110,17 @@ const TRACK_STATUSES: Record<number, string> = {
 /** A null slice: resuming with it finishes a resolve without materializations. */
 const NULL_SLICE = 0n;
 
+/** A track request the module rejected (its status codes 1, 5 and 6). */
+export class TrackRejectedError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'TrackRejectedError';
+  }
+}
+
 export class Resolver {
   private current: Instance | undefined;
   private discards = 0;
@@ -251,7 +262,10 @@ export class Resolver {
       throw new ResolveError(ResolveProcessResponse_Error_Code.UNAUTHENTICATED, 'client secret matches no client');
     }
     if (status !== 0) {
-      throw new Error(`track failed with status ${status} (${TRACK_STATUSES[status] ?? 'unknown'})`);
+      throw new TrackRejectedError(
+        status,
+        `track failed with status ${status} (${TRACK_STATUSES[status] ?? 'unknown'})`,
+      );
     }
   }
 
