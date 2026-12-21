@@ -2,7 +2,7 @@ import { OpenFeature, type EvaluationContext } from '@openfeature/server-sdk';
 import * as FlagBundle from '../flag-bundle';
 import { ErrorCode } from '../types';
 import { openResolveToken, sealResolveToken } from './token';
-import type { ConfidencePageProps, ConfidenceProvider } from './types';
+import type { ConfidencePageProps, ConfidenceProvider, FlagBundle as FlagBundleType } from './types';
 const MAX_FLAG_NAME_LENGTH = 256;
 
 const PROVIDER_NAME = 'ConfidenceServerProviderLocal';
@@ -18,6 +18,35 @@ export function getConfidenceProvider(providerName?: string): ConfidenceProvider
   const provider = providerName ? OpenFeature.getProvider(providerName) : OpenFeature.getProvider();
   if (provider?.metadata?.name !== PROVIDER_NAME) return null;
   return provider as ConfidenceProvider;
+}
+
+/**
+ * Where flags are resolved and exposure is logged. The default is the registered
+ * `ConfidenceServerProviderLocal` (Node). Runtimes that can't compile wasm at runtime, such as
+ * Cloudflare Workers, pass one that calls a remote resolver instead (see `confidenceClientBackend`).
+ */
+export interface ConfidenceBackend {
+  /** Resolve without logging exposure: the bundle's resolveToken is applied later. */
+  resolve(context: EvaluationContext, flags: string[]): Promise<FlagBundleType>;
+  /** Log exposure for one flag. Must not throw; failures are the backend's to log. */
+  apply(resolveToken: string, flagName: string): void;
+}
+
+export interface BackendOptions {
+  /** Use a non-default OpenFeature provider by name (ignored with `backend`). */
+  providerName?: string;
+  /** Resolve and apply through this backend instead of the registered local provider. */
+  backend?: ConfidenceBackend;
+}
+
+function selectBackend({ backend, providerName }: BackendOptions): ConfidenceBackend | null {
+  if (backend) return backend;
+  const provider = getConfidenceProvider(providerName);
+  if (!provider) return null;
+  return {
+    resolve: (context, flags) => provider.resolve(context, flags),
+    apply: (resolveToken, flagName) => provider.applyFlag(resolveToken, flagName),
+  };
 }
 
 function providerMissingBundle(providerName?: string): ConfidencePageProps {
@@ -36,11 +65,11 @@ function providerMissingBundle(providerName?: string): ConfidencePageProps {
  */
 export async function resolveConfidence(
   context: EvaluationContext,
-  opts: { flags?: string[]; providerName?: string } = {},
+  opts: BackendOptions & { flags?: string[] } = {},
 ): Promise<ConfidencePageProps> {
-  const provider = getConfidenceProvider(opts.providerName);
-  if (!provider) return providerMissingBundle(opts.providerName);
-  const bundle = await provider.resolve(context, opts.flags ?? []);
+  const backend = selectBackend(opts);
+  if (!backend) return providerMissingBundle(opts.providerName);
+  const bundle = await backend.resolve(context, opts.flags ?? []);
   // Replace the raw resolveToken in place with its sealed (AES-GCM) form.
   // The apply endpoint opens it; the client never sees the raw value.
   return { ...bundle, resolveToken: await sealResolveToken(bundle.resolveToken) };
@@ -50,13 +79,13 @@ export async function resolveConfidence(
  * Framework-free core of the apply endpoint: validates the POST body, opens the
  * sealed token and logs exposure. Returns the HTTP status the endpoint should send.
  */
-export async function applySealedToken(body: unknown, providerName?: string): Promise<204 | 400 | 503> {
+export async function applySealedToken(body: unknown, opts: BackendOptions = {}): Promise<204 | 400 | 503> {
   const { resolveToken, flagName } = (body ?? {}) as { resolveToken?: unknown; flagName?: unknown };
   if (typeof resolveToken !== 'string' || typeof flagName !== 'string') return 400;
   if (flagName.length === 0 || flagName.length > MAX_FLAG_NAME_LENGTH) return 400;
 
-  const provider = getConfidenceProvider(providerName);
-  if (!provider) return 503;
+  const backend = selectBackend(opts);
+  if (!backend) return 503;
 
   let openedToken: string;
   try {
@@ -68,6 +97,6 @@ export async function applySealedToken(body: unknown, providerName?: string): Pr
   // Error bundles carry an empty resolveToken (see FlagBundle.error); skip
   // applyFlag in that case to match the App Router's `!bundle.errorCode` gate.
   // applyFlag logs and swallows its own failures, so exposure loss shows in server logs, not here.
-  if (openedToken) provider.applyFlag(openedToken, flagName);
+  if (openedToken) backend.apply(openedToken, flagName);
   return 204;
 }

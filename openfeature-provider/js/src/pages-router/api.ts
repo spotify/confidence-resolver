@@ -23,6 +23,6 @@ export function applyHandler(opts: ApplyHandlerOptions = {}): NextApiHandler {
       res.status(405).end();
       return;
     }
-    res.status(await applySealedToken(req.body, opts.providerName)).end();
+    res.status(await applySealedToken(req.body, opts)).end();
   };
 }
