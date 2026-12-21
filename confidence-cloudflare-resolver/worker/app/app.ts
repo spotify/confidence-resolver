@@ -3,17 +3,16 @@
 //
 //   POST /v1/flags:resolve     ResolveFlagsRequest → ResolveFlagsResponse
 //   POST /v1/flags:apply       ApplyFlagsRequest → ApplyFlagsResponse
-//   POST /v1/events:track      TrackRequest → {}; the module stores the events with its flag logs
 //   POST /v1/telemetry:upload  accepted and ignored, as before
 //   GET  /v1/state:etag        { etag, version, memoryBytes } of the deployed module, warmed
 //   OPTIONS *                  CORS preflight
 
 import type { Context, MaterializationStore, Resolver } from '../host/resolver';
-import { ResolveError, TrackRejectedError } from '../host/resolver';
+import { ResolveError } from '../host/resolver';
 import type { LogFlusher } from '../logs/flusher';
 import { ApplyFlagsRequest, ApplyFlagsResponse } from '../proto/confidence/flags/resolver/v1/api';
 import { ResolveFlagsRequest, ResolveFlagsResponse } from '../proto/confidence/flags/resolver/v1/types';
-import { ResolveProcessResponse_Error_Code, TrackRequest } from '../proto/confidence/flags/wasm/v1/api';
+import { ResolveProcessResponse_Error_Code } from '../proto/confidence/flags/wasm/v1/api';
 import { decryptToken, encryptToken, InvalidTokenError } from './token';
 
 export interface AppConfig {
@@ -61,8 +60,6 @@ async function route(config: AppConfig, request: Request, ctx: Context): Promise
         return resolve(config, request, ctx);
       case '/v1/flags:apply':
         return apply(config, request, ctx);
-      case '/v1/events:track':
-        return track(config, request, ctx);
       case '/v1/telemetry:upload':
         return new Response('', { status: 200 });
     }
@@ -100,30 +97,6 @@ async function apply(config: AppConfig, request: Request, ctx: Context): Promise
   return Response.json(ApplyFlagsResponse.toJSON({}));
 }
 
-/**
- * Tracks events for remote SDKs, as the track-events plan's wire format: the TrackRequest goes to
- * the module's track export unchanged, and its events are delivered with the flag logs. Clients
- * need not batch — a web client can send one event per beacon.
- */
-async function track(config: AppConfig, request: Request, ctx: Context): Promise<Response> {
-  // fromJSON silently turns a non-array `events` into an empty one, which the module treats as a
-  // successful no-op — rejecting the wrong shape here keeps that from swallowing a whole batch.
-  // Inside parse's callback a null body, a non-array field and a null element all answer 400.
-  const parsed = await parse(request, (json: unknown) => {
-    if (json === null || typeof json !== 'object' || !Array.isArray((json as { events?: unknown }).events)) {
-      throw new Error('events must be an array');
-    }
-    return TrackRequest.fromJSON(json);
-  });
-  if (parsed instanceof Response) return parsed;
-  try {
-    config.resolver.track(parsed, ctx);
-  } catch (error) {
-    return failure(config, error);
-  }
-  return Response.json({});
-}
-
 async function parse<T>(request: Request, fromJSON: (json: unknown) => T): Promise<T | Response> {
   try {
     return fromJSON(await request.json());
@@ -138,13 +111,6 @@ function failure(config: AppConfig, error: unknown): Response {
   if (error instanceof InvalidTokenError) return new Response(error.message, { status: 400 });
   if (error instanceof ResolveError) {
     const status = error.code === ResolveProcessResponse_Error_Code.UNAUTHENTICATED ? 401 : 400;
-    return new Response(error.message, { status });
-  }
-  if (error instanceof TrackRejectedError) {
-    // 1: the request is malformed (an empty event name, a context too deep); retrying it as sent
-    // cannot succeed. 6: it exceeds the module's 64 KiB request limit or one delivery. 5 is the
-    // module running out of memory: retryable, but still the server's failure, not the client's.
-    const status = error.status === 1 ? 400 : error.status === 6 ? 413 : 500;
     return new Response(error.message, { status });
   }
   // Anything else is internal: the caller gets an id to match against the logged error, not its text.

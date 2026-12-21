@@ -212,7 +212,6 @@ outside Cloudflare.
 |--------|------|-|
 | POST | `/v1/flags:resolve` | `ResolveFlagsRequest` → `ResolveFlagsResponse`, proto3 JSON |
 | POST | `/v1/flags:apply` | `ApplyFlagsRequest` with a resolve token from this Worker |
-| POST | `/v1/events:track` | `TrackRequest`; the module stores the events and delivers them with its flag logs |
 | POST | `/v1/telemetry:upload` | Accepted and ignored |
 | GET | `/v1/state:etag` | `{ etag, version, memoryBytes }` of the deployed module |
 | OPTIONS | `*` | CORS preflight |

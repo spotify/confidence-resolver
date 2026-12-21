@@ -4,7 +4,6 @@ import { dedupeFilter } from '../host/filter';
 import { Resolver } from '../host/resolver';
 import { LogFlusher } from '../logs/flusher';
 import { KvMaterializationStore } from '../materialization/kv-store';
-import { WriteFlagLogsRequest } from '../proto/confidence/flags/wasm/v1/api';
 import { FakeKv } from '../testutil/fake-kv';
 import { createApp } from './app';
 import { decryptToken, encryptToken, importTokenKey } from './token';
@@ -158,77 +157,6 @@ describe('app', () => {
     const { call } = await newApp();
     const res = await call('POST', '/v1/flags:resolve', { ...resolveBody('flags/plain'), clientSecret: 'nope' });
     expect(res.status).toBe(401);
-  });
-
-  it('tracks events for remote SDKs, delivered with the flag logs', async () => {
-    const { call, resolver, logs } = await newApp();
-    const res = await call('POST', '/v1/events:track', {
-      clientSecret: 'test-secret',
-      context: { targeting_key: 'user-1', email: 'user@example.com' },
-      events: [
-        { eventName: 'purchased', value: 9.99, data: { sku: 'abc' } },
-        { eventName: 'seen-page', value: 0 },
-      ],
-    });
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({});
-    resolver.flushLogs({ waitUntil: () => {} });
-    const records = logs.flatMap(b => WriteFlagLogsRequest.decode(b).trackedEvents);
-    expect(records).toHaveLength(1);
-    expect(records[0]).toMatchObject({
-      context: { targeting_key: 'user-1', email: 'user@example.com' },
-      events: [
-        { eventDefinition: 'eventDefinitions/purchased', payload: { value: 9.99, sku: 'abc' } },
-        { eventDefinition: 'eventDefinitions/seen-page', payload: { value: 0 } },
-      ],
-    });
-  });
-
-  it('rejects a track request with an unknown client secret with 401', async () => {
-    const { call } = await newApp();
-    const res = await call('POST', '/v1/events:track', {
-      clientSecret: 'nope',
-      events: [{ eventName: 'purchased' }],
-    });
-    expect(res.status).toBe(401);
-  });
-
-  it('rejects a non-array events field with 400, not a silent no-op', async () => {
-    const { call, resolver, logs } = await newApp();
-    // fromJSON would coerce this to an empty events list, which the module treats as success.
-    const res = await call('POST', '/v1/events:track', {
-      clientSecret: 'test-secret',
-      events: { eventName: 'purchased' },
-    });
-    expect(res.status).toBe(400);
-    // A null body and a null event are the same wrong shape, answered the same way.
-    const nullBody = await call('POST', '/v1/events:track', 'null');
-    expect(nullBody.status).toBe(400);
-    const nullEvent = await call('POST', '/v1/events:track', {
-      clientSecret: 'test-secret',
-      events: [null],
-    });
-    expect(nullEvent.status).toBe(400);
-    resolver.flushLogs({ waitUntil: () => {} });
-    expect(logs).toHaveLength(0);
-  });
-
-  it('answers 400 for an invalid event and 413 for an oversized request', async () => {
-    const { call } = await newApp();
-    const emptyName = await call('POST', '/v1/events:track', {
-      clientSecret: 'test-secret',
-      events: [{ eventName: '' }],
-    });
-    expect(emptyName.status).toBe(400);
-    expect(await emptyName.text()).toMatch(/status 1/);
-
-    // 100 KiB of event name: past the module's 64 KiB request limit, answered with 413.
-    const oversized = await call('POST', '/v1/events:track', {
-      clientSecret: 'test-secret',
-      events: [{ eventName: 'x'.repeat(100 * 1024) }],
-    });
-    expect(oversized.status).toBe(413);
-    expect(await oversized.text()).toMatch(/status 6/);
   });
 
   it('holds every POST for the log flusher', async () => {
