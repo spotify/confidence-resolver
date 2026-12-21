@@ -5,6 +5,9 @@ import threading
 from collections.abc import Callable
 
 import httpx
+from google.protobuf.timestamp_pb2 import Timestamp
+
+from confidence.proto.confidence.flags.wasm.v1 import api_pb2 as wasm_pb2
 
 DEFAULT_URL = "https://ingestion.confidence.dev/v1/flagLogs:write"
 ATTEMPT_TIMEOUT = 5.0
@@ -14,6 +17,13 @@ QUEUE_SIZE = 64
 
 class _Retryable(Exception):
     pass
+
+
+def _send_time() -> bytes:
+    """The encoding of a WriteFlagLogsRequest holding only the host's clock at send."""
+    ts = Timestamp()
+    ts.GetCurrentTime()
+    return wasm_pb2.WriteFlagLogsRequest(send_time=ts).SerializeToString()
 
 
 class Shipper:
@@ -94,10 +104,13 @@ class Shipper:
         raise RuntimeError(str(last))
 
     def _post(self, body: bytes, token: str) -> None:
+        # Every attempt, retries included, carries the host's send time on the same
+        # WriteFlagLogsRequest the batch encodes (protobuf concatenation): ingestion compares it
+        # with its receive time to correct host clock skew on event times.
         try:
             resp = self._client.post(
                 self._url,
-                content=body,
+                content=body + _send_time(),
                 headers={
                     "Content-Type": "application/x-protobuf",
                     "Authorization": f"Bearer {token}",

@@ -4,6 +4,7 @@ import time
 import httpx
 
 from confidence._internal.ingest.shipper import Shipper
+from confidence.proto.confidence.flags.wasm.v1 import api_pb2 as wasm_pb2
 from tests.testutil.backend import INGEST_URL, Backend
 
 
@@ -11,12 +12,21 @@ def make_shipper(backend: Backend, **kw) -> Shipper:
     return Shipper(backend.client, url=INGEST_URL, backoff=0.001, **kw)
 
 
-def test_ships_verbatim_with_token():
+def test_ships_with_send_time():
+    # The batch rides on the same WriteFlagLogsRequest as the send time (protobuf
+    # concatenation), stamped at each attempt so ingestion can correct host clock skew.
     b = Backend()
     s = make_shipper(b)
-    assert s.enqueue(b"payload", "tok")
+    before = time.time()
+    assert s.enqueue(wasm_pb2.WriteFlagLogsRequest().SerializeToString(), "tok")
     assert s.close(5)
-    assert [(x.token, x.body) for x in b.batches()] == [("tok", b"payload")]
+    (batch,) = b.batches()
+    assert batch.token == "tok"
+    req = wasm_pb2.WriteFlagLogsRequest.FromString(batch.body)
+    sent = req.send_time.ToMilliseconds() / 1000
+    assert (
+        before - 0.01 <= sent <= time.time() + 0.01
+    )  # Timestamp is millisecond-quantized
 
 
 def test_retries_on_429_and_5xx_then_succeeds():
