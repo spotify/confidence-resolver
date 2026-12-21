@@ -257,6 +257,18 @@ def test_track_delivers_events_with_the_flag_logs(backend):
     assert "value" not in third.events[0].payload.fields
 
 
+def test_track_before_the_first_module_loads_warns_once_and_drops(caplog):
+    b = Backend()  # nothing published: the first module never loads
+    p = make_provider(b)
+    with caplog.at_level(logging.WARNING, logger="confidence-test"):
+        p.track("app-open")
+        p.track("page-view")
+    assert [r.getMessage() for r in caplog.records].count(
+        "track() before the provider is ready; events are dropped until the first flag module loads"
+    ) == 1
+    p.shutdown()
+
+
 def test_track_failure_is_logged_not_raised(provider, caplog):
     with caplog.at_level(logging.WARNING, logger="confidence-test"):
         provider.track("event", None, TrackingEventDetails("not-a-number", {}))

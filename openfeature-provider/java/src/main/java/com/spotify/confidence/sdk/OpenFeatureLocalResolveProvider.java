@@ -76,6 +76,8 @@ public class OpenFeatureLocalResolveProvider implements FeatureProvider {
   private final AtomicReference<ProviderState> state =
       new AtomicReference<>(ProviderState.NOT_READY);
   private final AtomicBoolean closed = new AtomicBoolean();
+  // The first track() before the module loads is the only warning startup tracking produces.
+  private final AtomicBoolean trackNotReadyWarned = new AtomicBoolean();
 
   /**
    * Creates a provider with the default configuration: deduplicated exposures, one resolver
@@ -295,7 +297,15 @@ public class OpenFeatureLocalResolveProvider implements FeatureProvider {
               .addEvents(event)
               .build();
       engine.track(request.toByteArray());
-    } catch (NotReadyException | EngineClosedException e) {
+    } catch (NotReadyException e) {
+      // The first module loads asynchronously; track calls before it arrives are dropped — the
+      // module is where events are stored — and the first is the only warning startup tracking
+      // produces.
+      if (trackNotReadyWarned.compareAndSet(false, true)) {
+        logger.warn(
+            "track() before the provider is ready; events are dropped until the first flag module loads");
+      }
+    } catch (EngineClosedException e) {
       logger.warn("Failed to track event '{}': {}", trackingEventName, e.getMessage());
     } catch (RuntimeException e) {
       logger.warn("Failed to track event '{}'", trackingEventName, e);

@@ -81,7 +81,7 @@ describe('ConfidenceServerProviderLocal', () => {
       count: 42,
     });
     // A declared field of the wrong type is a mismatch; a field the flag schema does not declare
-    // is skipped and filled from the default (state-to-wasm #151, plans/wasm-evaluate.md).
+    // is skipped and falls to the merge, which fills it from the caller's default.
     expect((await provider.resolveObjectEvaluation('plain', { enabled: 'x' } as JsonObject, ctx)).errorCode).toBe(
       ErrorCode.TYPE_MISMATCH,
     );

@@ -137,6 +137,7 @@ class ConfidenceProvider(AbstractProvider):
         self.dropped_writes = 0  # store writes dropped because the store fell behind
         self._shutdown_lock = threading.Lock()
         self._shut_down = False
+        self._track_not_ready_warned = False
         self._engine = Engine(
             EngineConfig(
                 client_secret=client_secret,
@@ -340,6 +341,16 @@ class ConfidenceProvider(AbstractProvider):
                     events=[event],
                 ).SerializeToString()
             )
+        except engine_mod.NotReadyError:
+            # The first module loads asynchronously; track calls before it arrives are dropped
+            # — the module is where events are stored — and the first is the only warning
+            # startup tracking produces.
+            if not self._track_not_ready_warned:
+                self._track_not_ready_warned = True
+                self._logger.warning(
+                    "track() before the provider is ready; "
+                    "events are dropped until the first flag module loads"
+                )
         except Exception as e:  # the OpenFeature tracking API is fire-and-forget
             self._logger.warning("track failed: %s: %s", type(e).__name__, e)
 

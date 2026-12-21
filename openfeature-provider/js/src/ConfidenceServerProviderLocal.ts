@@ -88,6 +88,7 @@ export class ConfidenceServerProviderLocal implements Provider {
   /** The engine once created, for the synchronous methods. */
   private created: Engine | undefined;
   private readonly store: HostStore | undefined;
+  private trackNotReadyWarned = false;
 
   constructor(private readonly options: InternalOptions) {
     validateEncryptionKey(options.encryptionKey);
@@ -184,6 +185,15 @@ export class ConfidenceServerProviderLocal implements Provider {
         ],
       });
     } catch (error) {
+      // The first module loads asynchronously; track calls before it arrives are dropped — the
+      // module is where events are stored — and the first is the only warning startup tracking
+      // produces.
+      if (error instanceof NotReadyError) {
+        if (this.trackNotReadyWarned) return;
+        this.trackNotReadyWarned = true;
+        logger.warn('track() before the provider is ready; events are dropped until the first flag module loads');
+        return;
+      }
       logger.warn('Failed to track event:', error);
     }
   }

@@ -82,6 +82,8 @@ type LocalResolverProvider struct {
 	logger      *slog.Logger
 	events      chan openfeature.Event
 	shutdown    sync.Once
+	// The first track() before the module loads is the only warning startup tracking produces.
+	trackNotReady sync.Once
 }
 
 var (
@@ -316,6 +318,15 @@ func (p *LocalResolverProvider) Track(
 		return
 	}
 	if err := p.engine.Track(ctx, b); err != nil {
+		// The first module loads asynchronously; track calls before it arrives are dropped — the
+		// module is where events are stored — and the first is the only warning startup tracking
+		// produces.
+		if errors.Is(err, engine.ErrNotReady) {
+			p.trackNotReady.Do(func() {
+				p.logger.Warn("track() before the provider is ready; events are dropped until the first flag module loads")
+			})
+			return
+		}
 		p.logger.Warn("Failed to track event", "event", trackingEventName, "error", err)
 	}
 }

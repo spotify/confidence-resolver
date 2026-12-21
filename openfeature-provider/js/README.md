@@ -16,7 +16,9 @@ flags locally for minimal latency.
 - **Automatic sync**: picks up a new flag module as flags change.
 - **Exposure logging** and resolve analytics, batched to the Confidence backend.
 - **Event tracking**: `track()` stores custom events in the flag module; they are delivered with its
-  flag logs, with no separate event queue or sender.
+  flag logs, with no separate event queue or sender. Events tracked before the provider's first
+  flag module loads (startup tracking) are dropped — the module is where events are stored — and
+  the provider logs one warning when it happens.
 - **[React integration](./README-REACT.md)** for Next.js App Router and Pages Router.
 
 ## Requirements

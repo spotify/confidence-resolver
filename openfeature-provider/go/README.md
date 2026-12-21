@@ -16,7 +16,9 @@ A high-performance OpenFeature provider for [Confidence](https://confidence.spot
 - **Automatic Sync**: Picks up new flag modules as flags change
 - **Exposure Logging**: Exposure logging and resolve analytics
 - **Event Tracking**: `Track()` stores custom events in the flag module; they are delivered with
-  its flag logs, with no separate event queue or sender
+  its flag logs, with no separate event queue or sender. Events tracked before the provider's
+  first flag module loads (startup tracking) are dropped — the module is where events are stored
+  — and the provider logs one warning when it happens
 - **OpenFeature Compatible**: Works with the standard OpenFeature Go SDK
 
 ## Installation
