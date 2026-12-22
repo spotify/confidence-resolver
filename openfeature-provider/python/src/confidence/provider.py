@@ -146,7 +146,6 @@ class ConfidenceProvider(AbstractProvider):
                 cdn_url=cfg._cdn_url,
                 register_url=cfg._register_url,
                 ingest_url=cfg._ingest_url,
-                account_id=cfg.account_id,
                 max_memory_bytes=int(_positive(cfg.max_memory_bytes, 64 << 20)),
                 exposure_mode=cfg.exposure_mode,
                 poll_interval=_positive(cfg.state_poll_interval, 10.0),

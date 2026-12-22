@@ -4,6 +4,8 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -22,7 +24,7 @@ import (
 const DefaultBaseURL = "https://ingestion.confidence.dev"
 
 // DefaultFallbackBaseURL is the Cloudflare ingestor, the fallback destination tried when the
-// primary ingestion host has exhausted its retries. Only used when an AccountID is configured.
+// primary ingestion host has exhausted its retries. Only used with a ClientSecret.
 const DefaultFallbackBaseURL = "https://epx-flags-logs.experimentation-platform.workers.dev"
 
 const (
@@ -51,9 +53,9 @@ type Shipper struct {
 
 // fallbackDest is the secondary destination: the Cloudflare ingestor, which wraps the batch
 // with the account id it partitions storage by and authenticates with the client secret.
+// The account comes from the log token's signed `sub` claim, not from configuration.
 type fallbackDest struct {
 	url          string
-	accountID    string
 	clientSecret string
 }
 
@@ -69,10 +71,10 @@ type Config struct {
 	QueueSize int         // batches; default 64
 	Report    func(error) // delivery failures; default ignore
 
-	// AccountID and ClientSecret enable the Cloudflare ingestor fallback: a batch the
-	// primary endpoint gives up on is re-wrapped with the account id and retried there.
-	// Empty AccountID disables the fallback.
-	AccountID       string
+	// ClientSecret enables the Cloudflare ingestor fallback: a batch the
+	// primary endpoint gives up on is re-wrapped with the account id taken
+	// from the log token's signed `sub` claim and retried there. Empty
+	// disables the fallback.
 	ClientSecret    string
 	FallbackBaseURL string // test override; empty uses DefaultFallbackBaseURL
 }
@@ -91,12 +93,12 @@ func New(cfg Config) *Shipper {
 		cfg.Report = func(error) {}
 	}
 	var fb *fallbackDest
-	if cfg.AccountID != "" {
+	if cfg.ClientSecret != "" {
 		base := cfg.FallbackBaseURL
 		if base == "" {
 			base = DefaultFallbackBaseURL
 		}
-		fb = &fallbackDest{url: strings.TrimRight(base, "/") + fallbackPath, accountID: cfg.AccountID, clientSecret: cfg.ClientSecret}
+		fb = &fallbackDest{url: strings.TrimRight(base, "/") + fallbackPath, clientSecret: cfg.ClientSecret}
 	}
 	s := &Shipper{
 		url: cfg.BaseURL + path, client: cfg.Client, backoff: 200 * time.Millisecond, fallback: fb,
@@ -165,8 +167,14 @@ func (s *Shipper) send(b batch) error {
 	}
 	// The primary gave up after its retries: re-wrap the batch for the Cloudflare ingestor
 	// and give the fallback the same retry budget. A total failure reports both causes.
+	// The account comes from the log token's signed `sub` claim — the same claim the
+	// ingestor's verifier treats as the account — so no configuration is needed.
+	accountID := accountFromLogToken(b.token)
+	if accountID == "" {
+		return errors.Join(err, errors.New("fallback disabled: log token carries no account"))
+	}
 	wrapped, werr := proto.Marshal(&resolverpb.IngestFlagLogsRequest{
-		AccountId: s.fallback.accountID,
+		AccountId: accountID,
 		Batch:     b.body,
 	})
 	if werr != nil {
@@ -176,6 +184,27 @@ func (s *Shipper) send(b batch) error {
 		return errors.Join(err, ferr)
 	}
 	return nil
+}
+
+// accountFromLogToken extracts the account name from the log token's JWT `sub` claim. The
+// signature is not checked: the claim is compiler-signed, and the request is authenticated
+// by the client secret; the account only names the storage partition.
+func accountFromLogToken(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Sub string `json:"sub"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || claims.Sub == "" {
+		return ""
+	}
+	return claims.Sub
 }
 
 // deliver sends one body to one destination, retrying per the shared policy.

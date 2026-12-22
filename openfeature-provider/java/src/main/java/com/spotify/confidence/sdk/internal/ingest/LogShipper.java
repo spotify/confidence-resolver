@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -41,7 +43,7 @@ public final class LogShipper {
   private record Batch(byte[] body, String token) {}
 
   /** The secondary destination: the Cloudflare ingestor, which partitions storage per account. */
-  private record Fallback(String url, String accountId, String clientSecret) {}
+  private record Fallback(String url, String clientSecret) {}
 
   private final String url;
   private final HttpClient client;
@@ -59,32 +61,31 @@ public final class LogShipper {
    * queueSize zero (64 batches), report null (ignore delivery failures).
    */
   public LogShipper(String baseUrl, HttpClient client, int queueSize, Consumer<Throwable> report) {
-    this(baseUrl, client, queueSize, report, null, null, null);
+    this(baseUrl, client, queueSize, report, null, null);
   }
 
   /**
-   * Creates a shipper. Non-empty {@code accountId} and {@code clientSecret} enable the Cloudflare
-   * ingestor fallback: a batch the primary endpoint gives up on is re-wrapped with the account id
-   * and retried there. {@code fallbackBaseUrl} is a test override; empty uses the production host.
+   * Creates a shipper. A non-empty {@code clientSecret} enables the Cloudflare ingestor fallback:
+   * a batch the primary endpoint gives up on is re-wrapped with the account id taken from the log
+   * token's signed {@code sub} claim and retried there. {@code fallbackBaseUrl} is a test
+   * override; empty uses the production host.
    */
   public LogShipper(
       String baseUrl,
       HttpClient client,
       int queueSize,
       Consumer<Throwable> report,
-      String accountId,
       String clientSecret,
       String fallbackBaseUrl) {
     this.url = (baseUrl == null || baseUrl.isEmpty() ? DEFAULT_BASE_URL : baseUrl) + PATH;
     this.fallback =
-        accountId == null || accountId.isEmpty() || clientSecret == null || clientSecret.isEmpty()
+        clientSecret == null || clientSecret.isEmpty()
             ? null
             : new Fallback(
                 (fallbackBaseUrl == null || fallbackBaseUrl.isEmpty()
                         ? DEFAULT_FALLBACK_BASE_URL
                         : fallbackBaseUrl)
                     + FALLBACK_PATH,
-                accountId,
                 clientSecret);
     this.client = client == null ? HttpClient.newHttpClient() : client;
     this.queue = new ArrayBlockingQueue<>(queueSize <= 0 ? 64 : queueSize);
@@ -169,10 +170,17 @@ public final class LogShipper {
       return error;
     }
     // The primary gave up after its retries: re-wrap the batch for the Cloudflare ingestor
-    // and give the fallback the same retry budget.
+    // and give the fallback the same retry budget. The account comes from the log token's
+    // signed `sub` claim — the same claim the ingestor's verifier treats as the account —
+    // so no configuration is needed.
+    String accountId = accountFromLogToken(batch.token());
+    if (accountId == null) {
+      return new RuntimeException(
+          "flag logs: fallback disabled, the log token carries no account", error);
+    }
     byte[] wrapped =
         IngestFlagLogsRequest.newBuilder()
-            .setAccountId(fallback.accountId())
+            .setAccountId(accountId)
             .setBatch(ByteString.copyFrom(batch.body()))
             .build()
             .toByteArray();
@@ -208,6 +216,38 @@ public final class LogShipper {
       }
     }
     return error;
+  }
+
+  /**
+   * Extracts the account name from the log token's JWT {@code sub} claim. The signature is
+   * not checked: the claim is compiler-signed, and the request is authenticated by the
+   * client secret; the account only names the storage partition.
+   */
+  static String accountFromLogToken(String token) {
+    String[] parts = token.split("\\.");
+    if (parts.length < 2) {
+      return null;
+    }
+    try {
+      // Minimal claim read: the payload is compiler-generated JSON whose `sub`
+      // names the account. Anything unreadable disables the fallback.
+      String json =
+          new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+      int key = json.indexOf("\"sub\"");
+      if (key < 0) {
+        return null;
+      }
+      int colon = json.indexOf(':', key + 5);
+      int open = json.indexOf('"', colon + 1);
+      int close = json.indexOf('"', open + 1);
+      if (colon < 0 || open < 0 || close < 0) {
+        return null;
+      }
+      String sub = json.substring(open + 1, close);
+      return sub.isEmpty() ? null : sub;
+    } catch (RuntimeException e) {
+      return null;
+    }
   }
 
   static boolean retryable(Throwable error) {

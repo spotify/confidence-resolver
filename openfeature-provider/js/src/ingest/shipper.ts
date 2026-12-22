@@ -36,9 +36,8 @@ export interface ShipperOptions {
   /**
    * Enables the Cloudflare ingestor fallback: a batch the primary endpoint gives up on is
    * re-wrapped with the account id and retried there, authenticated with the client secret.
-   * Both accountId and clientSecret must be set for the fallback to be active.
+   * The client secret must be set for the fallback to be active.
    */
-  accountId?: string;
   clientSecret?: string;
   /** For tests. */
   fallbackUrl?: string;
@@ -124,8 +123,9 @@ export class Shipper {
   /** The primary ingestion endpoint, then — when configured — the Cloudflare ingestor. */
   private *targets(batch: Uint8Array, logToken: string): Generator<Target> {
     yield { url: this.options.url ?? DEFAULT_INGEST_URL, auth: `Bearer ${logToken}`, body: batch };
-    const { accountId, clientSecret } = this.options;
-    if (!accountId || !clientSecret) return;
+    const { clientSecret } = this.options;
+    const accountId = accountFromLogToken(logToken);
+    if (!clientSecret || !accountId) return;
     yield {
       url: this.options.fallbackUrl ?? DEFAULT_FALLBACK_INGEST_URL,
       auth: `ClientSecret ${clientSecret}`,
@@ -169,4 +169,23 @@ export class Shipper {
 
 function retryable(status: number): boolean {
   return status === 408 || status === 429 || status >= 500;
+}
+
+/**
+ * Extracts the account name from the log token's signed `sub` claim — the same claim the
+ * ingestor's log-token verifier treats as the account. The signature is not checked here:
+ * the claim is compiler-signed, and the request itself is authenticated by the client
+ * secret; the account only names the storage partition.
+ */
+export function accountFromLogToken(logToken: string): string | undefined {
+  const payload = logToken.split('.')[1];
+  if (!payload) return undefined;
+  try {
+    const b64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const claims = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)));
+    const sub = claims?.sub;
+    return typeof sub === 'string' && sub.length > 0 ? sub : undefined;
+  } catch {
+    return undefined;
+  }
 }

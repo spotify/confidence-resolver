@@ -65,7 +65,20 @@ describe('Shipper', () => {
 
   describe('with the Cloudflare ingestor fallback configured', () => {
     /** Primary and fallback responses, each list served in order per destination. */
-    function newTwoDestShipper(primaryResponses: (Response | Error)[], fallbackResponses: (Response | Error)[]) {
+    /** A bare Ed25519 JWT whose signed `sub` claim names the account, as the compiler issues. */
+    function fakeLogToken(account: string): string {
+      const payload = btoa(JSON.stringify({ sub: account, scope: 'logs:write' }))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+      return `eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiSldUIn0.${payload}.c2lnbmF0dXJl`;
+    }
+
+    function newTwoDestShipper(
+      primaryResponses: (Response | Error)[],
+      fallbackResponses: (Response | Error)[],
+      token = fakeLogToken('acc-1'),
+    ) {
       const primaryCalls: { url: string; headers: Headers; body: Uint8Array }[] = [];
       const fallbackCalls: { url: string; headers: Headers; body: Uint8Array }[] = [];
       const failures: unknown[] = [];
@@ -73,7 +86,6 @@ describe('Shipper', () => {
       const shipper = new Shipper({
         reportFailure: e => failures.push(e),
         sleep: async ms => void sleeps.push(ms),
-        accountId: 'acc-1',
         clientSecret: 's3cret',
         fetch: async (input, init) => {
           const call = {
@@ -89,14 +101,13 @@ describe('Shipper', () => {
           return next;
         },
       });
-      return { shipper, primaryCalls, fallbackCalls, failures, sleeps };
+      return { shipper, primaryCalls, fallbackCalls, failures, sleeps, token };
     }
 
     it('tries both destinations and reports failure when fetch rejects without a reason', async () => {
       const calls: string[] = [];
       const failures: unknown[] = [];
       const shipper = new Shipper({
-        accountId: 'acc-1',
         clientSecret: 'test',
         maxAttempts: 1,
         reportFailure: error => failures.push(error),
@@ -105,19 +116,19 @@ describe('Shipper', () => {
           return Promise.reject();
         },
       });
-      await shipper.send(new Uint8Array([1]), 'tok');
+      await shipper.send(new Uint8Array([1]), fakeLogToken('acc-1'));
       expect(calls).toEqual([DEFAULT_INGEST_URL, DEFAULT_FALLBACK_INGEST_URL]);
       expect(failures).toHaveLength(1);
       expect(shipper.failedBatches()).toBe(1);
     });
 
     it('retries the fallback after the primary exhausts its retries', async () => {
-      const { shipper, primaryCalls, fallbackCalls, failures } = newTwoDestShipper(
+      const { shipper, primaryCalls, fallbackCalls, failures, token } = newTwoDestShipper(
         [new Response(null, { status: 503 }), new Response(null, { status: 503 }), new Response(null, { status: 503 })],
         [],
       );
       const batch = new Uint8Array([7, 8, 9]);
-      await shipper.send(batch, 'tok');
+      await shipper.send(batch, token);
       expect(primaryCalls).toHaveLength(3);
       expect(fallbackCalls).toHaveLength(1);
       expect(fallbackCalls[0]?.url).toBe(DEFAULT_FALLBACK_INGEST_URL);
@@ -129,33 +140,33 @@ describe('Shipper', () => {
     });
 
     it('retries the fallback with the same backoff', async () => {
-      const { shipper, fallbackCalls, failures, sleeps } = newTwoDestShipper(
+      const { shipper, fallbackCalls, failures, sleeps, token } = newTwoDestShipper(
         [new Response(null, { status: 503 }), new Response(null, { status: 503 }), new Response(null, { status: 503 })],
         [new Response(null, { status: 503 }), new Response(null, { status: 503 })],
       );
-      await shipper.send(new Uint8Array([1]), 't');
+      await shipper.send(new Uint8Array([1]), token);
       expect(fallbackCalls).toHaveLength(3);
       expect(sleeps).toEqual([250, 1000, 250, 1000]);
       expect(failures).toEqual([]);
     });
 
     it('falls back even when the primary rejects without a retryable status', async () => {
-      const { shipper, primaryCalls, fallbackCalls, failures } = newTwoDestShipper(
+      const { shipper, primaryCalls, fallbackCalls, failures, token } = newTwoDestShipper(
         [new Response(null, { status: 401 })],
         [],
       );
-      await shipper.send(new Uint8Array([1]), 't');
+      await shipper.send(new Uint8Array([1]), token);
       expect(primaryCalls).toHaveLength(1);
       expect(fallbackCalls).toHaveLength(1);
       expect(failures).toEqual([]);
     });
 
     it('counts a batch once when both destinations fail', async () => {
-      const { shipper, primaryCalls, fallbackCalls, failures } = newTwoDestShipper(
+      const { shipper, primaryCalls, fallbackCalls, failures, token } = newTwoDestShipper(
         [new Response(null, { status: 503 }), new Response(null, { status: 503 }), new Response(null, { status: 503 })],
         [new Response(null, { status: 503 }), new Response(null, { status: 503 }), new Response(null, { status: 503 })],
       );
-      await shipper.send(new Uint8Array([1]), 't');
+      await shipper.send(new Uint8Array([1]), token);
       expect(primaryCalls).toHaveLength(3);
       expect(fallbackCalls).toHaveLength(3);
       expect(shipper.failedBatches()).toBe(1);
@@ -165,9 +176,22 @@ describe('Shipper', () => {
       expect(causes).toHaveLength(2);
       expect(causes.every(cause => cause.includes('HTTP 503'))).toBe(true);
     });
+    it('does not fall back when the log token carries no account', async () => {
+      // 't' is not a JWT: the fallback cannot know which account to attribute the batch to.
+      const { shipper, primaryCalls, fallbackCalls, failures, token } = newTwoDestShipper(
+        [new Response(null, { status: 503 }), new Response(null, { status: 503 }), new Response(null, { status: 503 })],
+        [],
+        't',
+      );
+      await shipper.send(new Uint8Array([1]), 't');
+      expect(primaryCalls).toHaveLength(3);
+      expect(fallbackCalls).toHaveLength(0);
+      expect(shipper.failedBatches()).toBe(1);
+      expect(failures).toHaveLength(1);
+    });
   });
 
-  it('does not fall back without accountId and clientSecret', async () => {
+  it('does not fall back without clientSecret', async () => {
     const { shipper, calls, failures } = newShipper([
       new Response(null, { status: 503 }),
       new Response(null, { status: 503 }),

@@ -70,9 +70,6 @@ class EngineConfig:
     cdn_url: str | None = None
     register_url: str | None = None
     ingest_url: str | None = None
-    # Enables the Cloudflare ingestor fallback for flag logs: a batch the primary ingestion
-    # endpoint gives up on is re-wrapped with the account id and retried there. Empty disables it.
-    account_id: str | None = None
     max_memory_bytes: int = DEFAULT_MAX_MEMORY_BYTES
     exposure_mode: ExposureMode = ExposureMode.DEDUPLICATED
     poll_interval: float = 10.0
@@ -155,7 +152,6 @@ class Engine:
         self._shipper = Shipper(
             config.http_client,
             config.ingest_url,
-            account_id=config.account_id,
             client_secret=config.client_secret,
             report=lambda msg: self._log.warning("flag log delivery failed: %s", msg),
         )

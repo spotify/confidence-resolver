@@ -19,9 +19,6 @@ public final class EngineConfig {
   final String registrationUrlForTesting;
   public final String ingestBaseUrl;
 
-  /** Enables the Cloudflare ingestor fallback; empty disables it. */
-  public final String accountId;
-
   public final int instances;
   public final long maxMemoryBytes;
   public final boolean interpreter;
@@ -51,7 +48,6 @@ public final class EngineConfig {
     this.cdnBaseUrl = b.cdnBaseUrl;
     this.registrationUrlForTesting = b.registrationUrlForTesting;
     this.ingestBaseUrl = b.ingestBaseUrl;
-    this.accountId = b.accountId;
     this.instances = b.instances;
     this.maxMemoryBytes = b.maxMemoryBytes;
     this.interpreter = b.interpreter;
@@ -72,7 +68,6 @@ public final class EngineConfig {
     private String cdnBaseUrl = "";
     private String registrationUrlForTesting;
     private String ingestBaseUrl = "";
-    private String accountId = "";
     private int instances = 1;
     private long maxMemoryBytes = 64L << 20;
     private boolean interpreter = false;
@@ -111,15 +106,6 @@ public final class EngineConfig {
 
     public Builder ingestBaseUrl(String ingestBaseUrl) {
       this.ingestBaseUrl = ingestBaseUrl;
-      return this;
-    }
-
-    /**
-     * Enables the Cloudflare ingestor fallback for flag logs: a batch the primary ingestion
-     * endpoint gives up on is re-wrapped with the account id and retried there. Empty disables it.
-     */
-    public Builder accountId(String accountId) {
-      this.accountId = accountId == null ? "" : accountId;
       return this;
     }
 

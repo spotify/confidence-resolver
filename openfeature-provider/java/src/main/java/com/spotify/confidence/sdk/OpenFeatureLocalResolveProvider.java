@@ -167,7 +167,6 @@ public class OpenFeatureLocalResolveProvider implements FeatureProvider {
             .clientSecret(clientSecret)
             .encryptionKey(hexToBytes(encryptionKey))
             .httpClient(httpClient)
-            .accountId(config.getAccountId())
             .exposure(config.getExposureMode())
             .interpreter(config.isInterpreter())
             .logger(logger)

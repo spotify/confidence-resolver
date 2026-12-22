@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -34,22 +35,29 @@ class LogShipperTest {
   }
 
   /** A shipper with the Cloudflare ingestor fallback pointed at a second fake server. */
-  private LogShipper newTwoDestShipper(FakeIngest primary, FakeIngest fallback, String accountId) {
+  private LogShipper newTwoDestShipper(FakeIngest primary, FakeIngest fallback) {
     servers.add(primary);
     servers.add(fallback);
     LogShipper shipper =
-        new LogShipper(
-            primary.url(), primary.client(), 0, t -> {}, accountId, "s3cret", fallback.url());
+        new LogShipper(primary.url(), primary.client(), 0, t -> {}, "s3cret", fallback.url());
     shipper.backoffMillis = 1;
     return shipper;
+  }
+
+  /** A bare Ed25519-shaped JWT whose signed {@code sub} claim names the account. */
+  private static String logToken(String account) {
+    String payload = "{\"sub\":\"" + account + "\",\"scope\":\"logs:write\"}";
+    return "eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiSldUIn0."
+        + Base64.getUrlEncoder().withoutPadding().encodeToString(payload.getBytes(StandardCharsets.UTF_8))
+        + ".c2lnbmF0dXJl";
   }
 
   @Test
   void fallsBackAfterThePrimaryExhaustsItsRetries() throws Exception {
     FakeIngest primary = new FakeIngest(List.of(503, 503, 503), false);
     FakeIngest fallback = new FakeIngest();
-    LogShipper shipper = newTwoDestShipper(primary, fallback, "acc-1");
-    assertThat(shipper.enqueue("batch-1".getBytes(StandardCharsets.UTF_8), "tok")).isTrue();
+    LogShipper shipper = newTwoDestShipper(primary, fallback);
+    assertThat(shipper.enqueue("batch-1".getBytes(StandardCharsets.UTF_8), logToken("acc-1"))).isTrue();
     assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
     assertThat(primary.requests()).hasSize(3);
     assertThat(fallback.requests()).hasSize(1);
@@ -69,8 +77,8 @@ class LogShipperTest {
   void retriesTheFallbackBeforeGivingUp() {
     FakeIngest primary = new FakeIngest(List.of(503, 503, 503), false);
     FakeIngest fallback = new FakeIngest(503, 503);
-    LogShipper shipper = newTwoDestShipper(primary, fallback, "acc-1");
-    assertThat(shipper.enqueue("b".getBytes(StandardCharsets.UTF_8), "t")).isTrue();
+    LogShipper shipper = newTwoDestShipper(primary, fallback);
+    assertThat(shipper.enqueue("b".getBytes(StandardCharsets.UTF_8), logToken("acc-1"))).isTrue();
     assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
     assertThat(fallback.requests()).hasSize(3);
     assertThat(shipper.failed()).isZero();
@@ -83,8 +91,8 @@ class LogShipperTest {
   void nonRetryablePrimaryStillFallsBack() {
     FakeIngest primary = new FakeIngest(400);
     FakeIngest fallback = new FakeIngest();
-    LogShipper shipper = newTwoDestShipper(primary, fallback, "acc-1");
-    assertThat(shipper.enqueue("b".getBytes(StandardCharsets.UTF_8), "t")).isTrue();
+    LogShipper shipper = newTwoDestShipper(primary, fallback);
+    assertThat(shipper.enqueue("b".getBytes(StandardCharsets.UTF_8), logToken("acc-1"))).isTrue();
     assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
     assertThat(primary.requests()).hasSize(1);
     assertThat(fallback.requests()).hasSize(1);
@@ -92,10 +100,11 @@ class LogShipperTest {
   }
 
   @Test
-  void noFallbackWithoutAccountId() {
+  void noFallbackWhenTokenHasNoAccount() {
     FakeIngest primary = new FakeIngest(List.of(503, 503, 503), false);
     FakeIngest fallback = new FakeIngest();
-    LogShipper shipper = newTwoDestShipper(primary, fallback, "");
+    LogShipper shipper = newTwoDestShipper(primary, fallback);
+    // "t" is not a JWT: the fallback cannot know which account to attribute the batch to.
     assertThat(shipper.enqueue("b".getBytes(StandardCharsets.UTF_8), "t")).isTrue();
     assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
     assertThat(primary.requests()).hasSize(3);
@@ -107,8 +116,8 @@ class LogShipperTest {
   void bothDestinationsFailCountsOnce() {
     FakeIngest primary = new FakeIngest(List.of(503, 503, 503), false);
     FakeIngest fallback = new FakeIngest(List.of(503, 503, 503), false);
-    LogShipper shipper = newTwoDestShipper(primary, fallback, "acc-1");
-    assertThat(shipper.enqueue("b".getBytes(StandardCharsets.UTF_8), "t")).isTrue();
+    LogShipper shipper = newTwoDestShipper(primary, fallback);
+    assertThat(shipper.enqueue("b".getBytes(StandardCharsets.UTF_8), logToken("acc-1"))).isTrue();
     assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
     assertThat(primary.requests()).hasSize(3);
     assertThat(fallback.requests()).hasSize(3);

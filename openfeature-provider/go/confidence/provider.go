@@ -67,11 +67,6 @@ type ProviderConfig struct {
 	HTTPClient *http.Client
 	Logger     *slog.Logger
 
-	// AccountID enables the Cloudflare ingestor fallback for flag logs: when the primary
-	// ingestion endpoint fails after retries, batches are re-wrapped with the account id
-	// and retried against the Cloudflare ingestor (authenticated with the ClientSecret).
-	AccountID string
-
 	// Test-only overrides.
 	cdnBaseURL, ingestBaseURL, remoteStoreURL string
 	registrationURL                           string
@@ -134,7 +129,6 @@ func NewProvider(ctx context.Context, config ProviderConfig) (*LocalResolverProv
 	p.engine, err = engine.New(ctx, engine.Config{
 		ClientSecret: config.ClientSecret, EncryptionKey: key, HTTPClient: config.HTTPClient,
 		CDNBaseURL: config.cdnBaseURL, IngestBaseURL: config.ingestBaseURL, RegistrationURL: config.registrationURL,
-		AccountID: config.AccountID,
 		Instances: config.Instances, MaxMemoryBytes: config.MaxMemoryBytes, Interpreter: config.UseWasmInterpreter,
 		Exposure: config.ExposureMode, PollInterval: config.StatePollInterval, RetryInterval: config.retryInterval,
 		Logger: config.Logger,

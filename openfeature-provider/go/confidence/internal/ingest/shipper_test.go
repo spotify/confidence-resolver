@@ -2,6 +2,8 @@ package ingest
 
 import (
 	"context"
+	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -49,18 +51,26 @@ func newShipper(t *testing.T, s *server, queue int) *Shipper {
 }
 
 // newTwoDestShipper wires the primary and Cloudflare fallback destinations to separate servers.
-// An empty accountID leaves the fallback disabled.
-func newTwoDestShipper(t *testing.T, primary, fallback *server, accountID string) *Shipper {
+func newTwoDestShipper(t *testing.T, primary, fallback *server) *Shipper {
 	psrv := httptest.NewServer(primary)
 	t.Cleanup(psrv.Close)
 	fsrv := httptest.NewServer(fallback)
 	t.Cleanup(fsrv.Close)
 	sh := New(Config{
 		BaseURL: psrv.URL, FallbackBaseURL: fsrv.URL, Client: psrv.Client(),
-		AccountID: accountID, ClientSecret: "s3cret",
+		ClientSecret: "s3cret",
 	})
 	sh.backoff = time.Millisecond
 	return sh
+}
+
+// logToken returns a bare Ed25519-shaped JWT whose signed `sub` claim names the account,
+// as the state-to-wasm compiler issues them. The shipper reads the claim without
+// verifying the signature.
+func logToken(account string) string {
+	payload := fmt.Sprintf(`{"sub":%q,"scope":"logs:write"}`, account)
+	return "eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiSldUIn0." +
+		base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".c2lnbmF0dXJl"
 }
 
 func TestShipsVerbatimWithToken(t *testing.T) {
@@ -109,8 +119,8 @@ func TestRetries(t *testing.T) {
 func TestFallbackAfterPrimaryExhaustsRetries(t *testing.T) {
 	primary := &server{statuses: []int{503, 503, 503}}
 	fb := &server{}
-	sh := newTwoDestShipper(t, primary, fb, "acc-1")
-	sh.Enqueue([]byte("batch-1"), "tok")
+	sh := newTwoDestShipper(t, primary, fb)
+	sh.Enqueue([]byte("batch-1"), logToken("acc-1"))
 	if err := sh.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -139,8 +149,8 @@ func TestFallbackAfterPrimaryExhaustsRetries(t *testing.T) {
 func TestFallbackRetriesAndThenSucceeds(t *testing.T) {
 	primary := &server{statuses: []int{503, 503, 503}}
 	fb := &server{statuses: []int{503, 503}}
-	sh := newTwoDestShipper(t, primary, fb, "acc-1")
-	sh.Enqueue([]byte("b"), "t")
+	sh := newTwoDestShipper(t, primary, fb)
+	sh.Enqueue([]byte("b"), logToken("acc-1"))
 	if err := sh.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -153,8 +163,8 @@ func TestFallbackRetriesAndThenSucceeds(t *testing.T) {
 func TestFallbackTriggeredByNonRetryableStatus(t *testing.T) {
 	primary := &server{statuses: []int{400}}
 	fb := &server{}
-	sh := newTwoDestShipper(t, primary, fb, "acc-1")
-	sh.Enqueue([]byte("b"), "t")
+	sh := newTwoDestShipper(t, primary, fb)
+	sh.Enqueue([]byte("b"), logToken("acc-1"))
 	if err := sh.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -163,11 +173,11 @@ func TestFallbackTriggeredByNonRetryableStatus(t *testing.T) {
 	}
 }
 
-func TestNoFallbackWithoutAccountID(t *testing.T) {
+func TestNoFallbackWhenTokenHasNoAccount(t *testing.T) {
 	primary := &server{statuses: []int{503, 503, 503}}
 	fb := &server{}
-	sh := newTwoDestShipper(t, primary, fb, "")
-	sh.Enqueue([]byte("b"), "t")
+	sh := newTwoDestShipper(t, primary, fb)
+	sh.Enqueue([]byte("b"), "t") // not a JWT: no account to attribute the batch to
 	if err := sh.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -179,8 +189,8 @@ func TestNoFallbackWithoutAccountID(t *testing.T) {
 func TestBothDestinationsFailCountsOnce(t *testing.T) {
 	primary := &server{statuses: []int{503, 503, 503}}
 	fb := &server{statuses: []int{503, 503, 503}}
-	sh := newTwoDestShipper(t, primary, fb, "acc-1")
-	sh.Enqueue([]byte("b"), "t")
+	sh := newTwoDestShipper(t, primary, fb)
+	sh.Enqueue([]byte("b"), logToken("acc-1"))
 	if err := sh.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}

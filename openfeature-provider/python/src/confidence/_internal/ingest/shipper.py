@@ -4,6 +4,9 @@ import collections
 import threading
 from collections.abc import Callable
 
+import base64
+import json
+
 import httpx
 
 from confidence.proto.confidence.flags.resolver.v1 import internal_api_pb2
@@ -12,6 +15,26 @@ DEFAULT_URL = "https://ingestion.confidence.dev/v1/flagLogs:write"
 DEFAULT_FALLBACK_URL = (
     "https://epx-flags-logs.experimentation-platform.workers.dev/v1/flagLogs:ingest"
 )
+
+
+def _account_from_log_token(token: str) -> str | None:
+    """The account name from the log token's signed `sub` claim.
+
+    The signature is not checked: the claim is compiler-signed, and the request is
+    authenticated by the client secret; the account only names the storage partition.
+    """
+    parts = token.split(".")
+    if len(parts) < 2:
+        return None
+    try:
+        padded = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(padded))
+        sub = claims.get("sub") if isinstance(claims, dict) else None
+        return sub if isinstance(sub, str) and sub else None
+    except Exception:
+        return None
+
+
 ATTEMPT_TIMEOUT = 5.0
 MAX_ATTEMPTS = 3
 QUEUE_SIZE = 64
@@ -35,7 +58,6 @@ class Shipper:
         queue_size: int = QUEUE_SIZE,
         backoff: float = 0.2,
         report: Callable[[str], None] | None = None,
-        account_id: str | None = None,
         client_secret: str | None = None,
         fallback_url: str | None = None,
     ) -> None:
@@ -44,15 +66,12 @@ class Shipper:
         self._queue_size = queue_size
         self._backoff = backoff
         self._report = report or (lambda _msg: None)
-        # The Cloudflare ingestor fallback: tried when the primary has exhausted its retries.
-        # Both account_id and client_secret must be set for it to be active.
-        self._fallback: tuple[str, str, str] | None = None
-        if account_id and client_secret:
-            self._fallback = (
-                fallback_url or DEFAULT_FALLBACK_URL,
-                account_id,
-                client_secret,
-            )
+        # The Cloudflare ingestor fallback: tried when the primary has exhausted its
+        # retries. The client secret must be set for it to be active; the account
+        # comes from the log token's signed `sub` claim.
+        self._fallback: tuple[str, str] | None = None
+        if client_secret:
+            self._fallback = (fallback_url or DEFAULT_FALLBACK_URL, client_secret)
         self._queue: collections.deque[tuple[bytes, str]] = collections.deque()
         self._cond = threading.Condition()
         self._closed = False
@@ -110,7 +129,12 @@ class Shipper:
         # The primary gave up after its retries: re-wrap the batch for the Cloudflare ingestor
         # and give the fallback the same retry budget. The except name is cleared on block
         # exit, so the primary error's message was captured above.
-        fallback_url, account_id, client_secret = self._fallback
+        fallback_url, client_secret = self._fallback
+        account_id = _account_from_log_token(token)
+        if not account_id:
+            raise RuntimeError(
+                "flag logs: fallback disabled, the log token carries no account"
+            )
         wrapped = internal_api_pb2.IngestFlagLogsRequest(
             account_id=account_id, batch=body
         ).SerializeToString()
