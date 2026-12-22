@@ -1,9 +1,11 @@
 // Ships the module's flag logs to Confidence ingestion: each WriteFlagLogsRequest verbatim, as
-// protobuf, with the module's log token.
+// protobuf, with the module's log token, plus the host's send time.
 //
 // Each batch is delivered on its own, starting at once, so its delivery belongs to the request
 // whose module call emitted it (background work in a Worker belongs to one request). Batches may
 // arrive out of order; each WriteFlagLogsRequest stands alone.
+
+import { WriteFlagLogsRequest } from '../proto/confidence/flags/wasm/v1/api';
 
 export const DEFAULT_INGEST_URL = 'https://ingestion.confidence.dev/v1/flagLogs:write';
 
@@ -85,10 +87,24 @@ export class IngestSink {
         'Content-Type': 'application/x-protobuf',
         Authorization: `Bearer ${this.options.logToken}`,
       },
-      body: batch,
+      body: concat(batch, sendTime()) as Uint8Array<ArrayBuffer>,
       signal: AbortSignal.timeout(this.options.attemptTimeoutMs ?? 5_000),
     });
   }
+}
+
+/** The host's send time, on the same WriteFlagLogsRequest the batch encodes (protobuf
+ * concatenation): appended to every attempt, retries included, so ingestion can compare it with
+ * its receive time and correct host clock skew on event times. The module never writes it. */
+function sendTime(): Uint8Array {
+  return WriteFlagLogsRequest.encode(WriteFlagLogsRequest.fromPartial({ sendTime: new Date() })).finish();
+}
+
+function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a);
+  out.set(b, a.length);
+  return out;
 }
 
 function retryable(status: number): boolean {

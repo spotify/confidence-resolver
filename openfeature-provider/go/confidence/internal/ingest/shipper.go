@@ -8,9 +8,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/spotify/confidence-resolver/openfeature-provider/go/confidence/internal/s2wpb/wasmpb"
 )
 
 // DefaultBaseURL is the regionless production ingestion host (from the Go POC; unverified).
@@ -124,6 +130,15 @@ func (s *Shipper) run() {
 
 type retryable struct{ error }
 
+// sendTime is the encoding of a WriteFlagLogsRequest holding only the host's clock at send.
+func sendTime() []byte {
+	b, err := proto.Marshal(&wasmpb.WriteFlagLogsRequest{SendTime: timestamppb.New(time.Now())})
+	if err != nil {
+		return nil // cannot fail: the message holds one timestamp field
+	}
+	return b
+}
+
 func (s *Shipper) send(b batch) error {
 	var err error
 	for attempt := range maxAttempts {
@@ -140,10 +155,14 @@ func (s *Shipper) send(b batch) error {
 	return err
 }
 
+// post sends one delivery attempt. Every attempt, retries included, carries the host's send
+// time on the same WriteFlagLogsRequest the batch encodes (protobuf concatenation): ingestion
+// compares it with its receive time to correct host clock skew on event times. The module never
+// writes it.
 func (s *Shipper) post(b batch) error {
 	ctx, cancel := context.WithTimeout(context.Background(), attemptTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url, bytes.NewReader(b.body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url, bytes.NewReader(slices.Concat(b.body, sendTime())))
 	if err != nil {
 		return err
 	}

@@ -2,6 +2,8 @@ package com.spotify.confidence.sdk.internal.ingest;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.spotify.confidence.flags.wasm.v1.WriteFlagLogsRequest;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -33,18 +35,38 @@ class LogShipperTest {
   }
 
   @Test
-  void shipsVerbatimWithToken() {
+  void shipsWithSendTime() {
+    // Every delivery carries the batch merged with the host's send time on one
+    // WriteFlagLogsRequest (protobuf concatenation), so ingestion can correct host clock skew.
     FakeIngest server = new FakeIngest();
     servers.add(server);
     LogShipper shipper = new LogShipper(server.url(), server.client(), 0, t -> {});
     shipper.backoffMillis = 1;
-    assertThat(shipper.enqueue("batch-1".getBytes(), "tok-a")).isTrue();
-    assertThat(shipper.enqueue("batch-2".getBytes(), "tok-b")).isTrue();
+    long before = System.currentTimeMillis();
+    byte[] batch = WriteFlagLogsRequest.getDefaultInstance().toByteArray();
+    assertThat(shipper.enqueue(batch, "tok-a")).isTrue();
+    assertThat(shipper.enqueue(batch, "tok-b")).isTrue();
     assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
-    assertThat(server.requests())
-        .containsExactly(
-            new Request("/v1/flagLogs:write", "Bearer tok-a", "application/x-protobuf", "batch-1"),
-            new Request("/v1/flagLogs:write", "Bearer tok-b", "application/x-protobuf", "batch-2"));
+    List<Request> got = server.requests();
+    assertThat(got).hasSize(2);
+    for (int i = 0; i < got.size(); i++) {
+      assertThat(got.get(i).path()).isEqualTo("/v1/flagLogs:write");
+      assertThat(got.get(i).contentType()).isEqualTo("application/x-protobuf");
+    }
+    assertThat(got.get(0).auth()).isEqualTo("Bearer tok-a");
+    assertThat(got.get(1).auth()).isEqualTo("Bearer tok-b");
+    assertThat(server.bodies()).hasSize(2);
+    for (byte[] body : server.bodies()) {
+      WriteFlagLogsRequest sent;
+      try {
+        sent = WriteFlagLogsRequest.parseFrom(body);
+      } catch (InvalidProtocolBufferException e) {
+        throw new IllegalStateException(e);
+      }
+      long millis =
+          sent.getSendTime().getSeconds() * 1000 + sent.getSendTime().getNanos() / 1_000_000;
+      assertThat(millis).isBetween(before, System.currentTimeMillis());
+    }
   }
 
   @Test
@@ -119,6 +141,7 @@ class LogShipperTest {
     private final HttpClient client = HttpClient.newHttpClient();
     private final List<Integer> statuses = new ArrayList<>();
     private final List<Request> requests = new ArrayList<>();
+    private final List<byte[]> bodies = new ArrayList<>();
     private final CountDownLatch release = new CountDownLatch(1);
     private final boolean stall;
 
@@ -153,6 +176,7 @@ class LogShipperTest {
                       exchange.getRequestHeaders().getFirst("Authorization"),
                       exchange.getRequestHeaders().getFirst("Content-Type"),
                       new String(body, StandardCharsets.UTF_8)));
+              bodies.add(body);
             }
             exchange.sendResponseHeaders(status, -1);
             exchange.close();
@@ -163,6 +187,12 @@ class LogShipperTest {
     List<Request> requests() {
       synchronized (requests) {
         return List.copyOf(requests);
+      }
+    }
+
+    List<byte[]> bodies() {
+      synchronized (requests) {
+        return List.copyOf(bodies);
       }
     }
 

@@ -1,14 +1,17 @@
 // Ships the module's flag logs to Confidence ingestion: each WriteFlagLogsRequest verbatim, as
-// protobuf, with the log token of the generation that emitted it.
+// protobuf, with the log token of the generation that emitted it, plus the host's send time.
 //
 // Copied from confidence-cloudflare-resolver/worker/logs/ingest.ts; keep the two in step. Each batch
-// is delivered on its own, starting at once, so on serverless platforms its delivery can be handed
-// to the `waitUntil` of the request whose module call emitted it. Instead of a queue drained by a
-// worker (Go, Java), the bound is on deliveries in flight: beyond it, batches are dropped and
-// counted. Batches may arrive out of order; each WriteFlagLogsRequest stands alone.
+// is delivered on its own, starting at once, so on serverless platforms its delivery
+// can be handed to the `waitUntil` of the request whose module call emitted it. Instead of a
+// queue drained by a worker (Go, Java), the bound is on deliveries in flight: beyond it,
+// batches are dropped and counted. Batches may arrive out of order; each
+// WriteFlagLogsRequest stands alone.
 //
-// Differences from the Worker's sink: the log token is passed per batch (a new generation may carry
-// a new one), deliveries that fail are counted, and `close` drains what is in flight.
+// Differences from the Worker's sink: the log token is passed per batch (a new generation may
+// carry a new one), deliveries that fail are counted, and `close` drains what is in flight.
+
+import { WriteFlagLogsRequest } from '../proto/confidence/flags/wasm/v1/api';
 
 export const DEFAULT_INGEST_URL = 'https://ingestion.confidence.dev/v1/flagLogs:write';
 
@@ -114,10 +117,24 @@ export class Shipper {
     return doFetch(this.options.url ?? DEFAULT_INGEST_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-protobuf', Authorization: `Bearer ${logToken}` },
-      body: batch as Uint8Array<ArrayBuffer>,
+      body: concat(batch, sendTime()) as Uint8Array<ArrayBuffer>,
       signal: AbortSignal.timeout(this.options.attemptTimeoutMs ?? 5_000),
     });
   }
+}
+
+/** The host's send time, on the same WriteFlagLogsRequest the batch encodes (protobuf
+ * concatenation): appended to every attempt, retries included, so ingestion can compare it with
+ * its receive time and correct host clock skew on event times. The module never writes it. */
+function sendTime(): Uint8Array {
+  return WriteFlagLogsRequest.encode(WriteFlagLogsRequest.fromPartial({ sendTime: new Date() })).finish();
+}
+
+function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a);
+  out.set(b, a.length);
+  return out;
 }
 
 function retryable(status: number): boolean {

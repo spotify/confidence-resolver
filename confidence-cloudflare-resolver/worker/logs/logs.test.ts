@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { WriteFlagLogsRequest } from '../proto/confidence/flags/wasm/v1/api';
 import { LogFlusher, type WaitUntil } from './flusher';
 import { DEFAULT_INGEST_URL, IngestSink } from './ingest';
 
@@ -106,15 +107,21 @@ describe('IngestSink', () => {
     return { sink, calls, failures, sleeps };
   }
 
-  it('posts each batch verbatim with the log token', async () => {
+  it('posts each batch with the host send time and the log token', async () => {
     const { sink, calls, failures } = newSink([]);
-    const batch = new Uint8Array([1, 2, 3]);
+    const batch = WriteFlagLogsRequest.encode(WriteFlagLogsRequest.fromPartial({ telemetry: [{}] })).finish();
+    const before = Date.now();
     await sink.send(batch);
     expect(calls).toHaveLength(1);
     expect(calls[0]?.url).toBe(DEFAULT_INGEST_URL);
     expect(calls[0]?.headers.get('Authorization')).toBe('Bearer tok');
     expect(calls[0]?.headers.get('Content-Type')).toBe('application/x-protobuf');
-    expect(calls[0]?.body).toBe(batch);
+    // The batch rides on the same WriteFlagLogsRequest as the send time (protobuf concatenation),
+    // stamped at each attempt so ingestion can correct host clock skew.
+    const sent = WriteFlagLogsRequest.decode(calls[0]!.body);
+    expect(sent.telemetry).toHaveLength(1); // the batch, merged with the stamp
+    expect(sent.sendTime!.getTime()).toBeGreaterThanOrEqual(before);
+    expect(sent.sendTime!.getTime()).toBeLessThanOrEqual(Date.now());
     expect(failures).toEqual([]);
   });
 

@@ -8,6 +8,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/spotify/confidence-resolver/openfeature-provider/go/confidence/internal/s2wpb/wasmpb"
 )
 
 type server struct {
@@ -44,20 +48,39 @@ func newShipper(t *testing.T, s *server, queue int) *Shipper {
 	return sh
 }
 
-func TestShipsVerbatimWithToken(t *testing.T) {
+// Every delivery, retries included, carries the batch merged with the host's send time on one
+// WriteFlagLogsRequest (protobuf concatenation), so ingestion can correct host clock skew.
+func TestShipsWithSendTime(t *testing.T) {
 	s := &server{}
 	sh := newShipper(t, s, 0)
-	sh.Enqueue([]byte("batch-1"), "tok-a")
-	sh.Enqueue([]byte("batch-2"), "tok-b")
+	batch, err := proto.Marshal(&wasmpb.WriteFlagLogsRequest{Telemetry: []*wasmpb.ResolverTelemetry{{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	sh.Enqueue(batch, "tok-a")
+	sh.Enqueue(batch, "tok-b")
 	if err := sh.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	want := []request{
-		{"/v1/flagLogs:write", "Bearer tok-a", "application/x-protobuf", "batch-1"},
-		{"/v1/flagLogs:write", "Bearer tok-b", "application/x-protobuf", "batch-2"},
+	if len(s.got) != 2 {
+		t.Fatalf("requests: %d", len(s.got))
 	}
-	if len(s.got) != 2 || s.got[0] != want[0] || s.got[1] != want[1] {
-		t.Errorf("got %+v", s.got)
+	for i, want := range []string{"Bearer tok-a", "Bearer tok-b"} {
+		if s.got[i].path != "/v1/flagLogs:write" || s.got[i].auth != want || s.got[i].contentType != "application/x-protobuf" {
+			t.Errorf("request %d: %+v", i, s.got[i])
+		}
+		var req wasmpb.WriteFlagLogsRequest
+		if err := proto.Unmarshal([]byte(s.got[i].body), &req); err != nil {
+			t.Fatal(err)
+		}
+		if len(req.GetTelemetry()) != 1 {
+			t.Errorf("body %q: the batch's fields were lost", s.got[i].body)
+		}
+		sent := req.GetSendTime().AsTime()
+		if sent.Before(before) || time.Now().Before(sent) {
+			t.Errorf("send time %v outside [%v, %v]", sent, before, time.Now())
+		}
 	}
 }
 
@@ -75,12 +98,21 @@ func TestRetries(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := &server{statuses: tc.statuses}
 			sh := newShipper(t, s, 0)
-			sh.Enqueue([]byte("b"), "t")
+			sh.Enqueue([]byte{}, "t") // a valid (empty) WriteFlagLogsRequest
 			if err := sh.Close(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if len(s.got) != tc.requests || sh.Failed() != tc.failed {
 				t.Errorf("requests=%d failed=%d, want %d %d", len(s.got), sh.Failed(), tc.requests, tc.failed)
+			}
+			for _, r := range s.got { // every attempt, retries included, is stamped
+				var req wasmpb.WriteFlagLogsRequest
+				if err := proto.Unmarshal([]byte(r.body), &req); err != nil {
+					t.Fatal(err)
+				}
+				if req.GetSendTime().AsTime().IsZero() {
+					t.Errorf("attempt body %q carries no send time", r.body)
+				}
 			}
 		})
 	}
