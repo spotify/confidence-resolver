@@ -1,6 +1,6 @@
 // Fetches a credential's flag module from the Confidence module CDN, as the Go and Java fetchers:
 // `{base}/modules/{sha256(secret)}/openfeature_st_1.wasm.enc`, AES-256-GCM `nonce(12) || ct || tag(16)`
-// around a ClientModule. A 404 registers the profile (once) and reports the module as not published
+// around a ClientModule. A primary CDN 404 registers the profile (once) and reports the module as not published
 // yet. Key parsing, the URL and decryption follow confidence-cloudflare-resolver/deploy/module-source.ts.
 //
 // The module embeds the client secret. Neither the secret, the key nor the log token appears in an
@@ -10,6 +10,8 @@ import { ClientModule } from '../proto/confidence/flags/wasm/v1/client_module';
 
 export const DEFAULT_CDN_URL = 'https://confidence-resolver-module-cdn.spotifycdn.com';
 export const DEFAULT_REGISTRATION_URL = 'https://resolver.confidence.dev/v1/profile:register';
+const AK_CDN_URL = 'https://confidence-resolver-module-cdn-ak.spotifycdn.com';
+const FA_CDN_URL = 'https://confidence-resolver-module-cdn-fa.spotifycdn.com';
 export const PROFILE = 'OPENFEATURE_ST_1';
 
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
@@ -51,7 +53,7 @@ export interface FetcherOptions {
   cdnUrl?: string;
   registrationUrl?: string;
   fetch?: typeof fetch;
-  /** Bounds each CDN request, body included. Default 30 s. */
+  /** Total deadline for CDN requests, bodies included. Default 30 s. */
   timeoutMs?: number;
 }
 
@@ -62,12 +64,14 @@ export async function importModuleKey(hex: string): Promise<CryptoKey> {
   return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
 }
 
-export async function moduleUrl(cdnUrl: string, clientSecret: string): Promise<string> {
+async function modulePath(clientSecret: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(clientSecret)));
   const hash = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
-  let base = cdnUrl;
-  while (base.endsWith('/')) base = base.slice(0, -1);
-  return `${base}/modules/${hash}/${PROFILE.toLowerCase()}.wasm.enc`;
+  return `/modules/${hash}/${PROFILE.toLowerCase()}.wasm.enc`;
+}
+
+export async function moduleUrl(cdnUrl: string, clientSecret: string): Promise<string> {
+  return `${cdnUrl.replace(/\/+$/, '')}${await modulePath(clientSecret)}`;
 }
 
 /** Polls one credential's module, with ETags for conditional requests. */
@@ -79,7 +83,7 @@ export class Fetcher {
   private constructor(
     private readonly options: FetcherOptions,
     private readonly key: CryptoKey,
-    private readonly url: string,
+    private readonly urls: string[],
   ) {
     this.doFetch = options.fetch ?? ((...args) => fetch(...args));
   }
@@ -87,42 +91,81 @@ export class Fetcher {
   /** Throws TerminalError if the encryption key is malformed. */
   static async create(options: FetcherOptions): Promise<Fetcher> {
     const key = await importModuleKey(options.encryptionKey);
-    const url = await moduleUrl(options.cdnUrl ?? DEFAULT_CDN_URL, options.clientSecret);
-    return new Fetcher(options, key, url);
+    const base = (options.cdnUrl ?? DEFAULT_CDN_URL).replace(/\/+$/, '');
+    const backups =
+      base === DEFAULT_CDN_URL
+        ? [AK_CDN_URL, FA_CDN_URL]
+        : base === AK_CDN_URL
+          ? [FA_CDN_URL]
+          : base === FA_CDN_URL
+            ? [AK_CDN_URL]
+            : [];
+    const path = await modulePath(options.clientSecret);
+    return new Fetcher(
+      options,
+      key,
+      [base, ...backups].map(cdn => `${cdn}${path}`),
+    );
   }
 
   /**
    * Downloads and decrypts the module. Throws NotModified if it matches the last accepted ETag,
-   * NotPublished on 404, TerminalError for failures retrying won't fix, and other errors
-   * (network, timeout, 408/429/5xx) for retryable ones. Call `accept` once the module is installed,
+   * NotPublished on primary 404, TerminalError for failures retrying won't fix, and other errors
+   * for retryable ones. Call `accept` once the module is installed,
    * so a module that fails to install is fetched again.
    */
   async fetch(signal?: AbortSignal): Promise<Module> {
-    const timeout = AbortSignal.timeout(this.options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS);
-    const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    signal?.throwIfAborted();
+    const timeoutMs = this.options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+    const deadline = performance.now() + timeoutMs;
+    const overallTimeout = AbortSignal.timeout(timeoutMs);
+    const overallSignal = signal ? AbortSignal.any([signal, overallTimeout]) : overallTimeout;
     const headers: Record<string, string> = this.etag ? { 'If-None-Match': this.etag } : {};
-    const response = await this.doFetch(this.url, { headers, signal: bounded });
-    if (response.status === 404) {
-      await response.body?.cancel(); // Release the CDN connection before registering.
-      throw await this.onMissing(signal);
+    const knownCdn = this.urls.length > 1;
+
+    for (let index = 0; ; index++) {
+      const attemptsLeft = this.urls.length - index;
+      const remainingMs = deadline - performance.now();
+      const bounded =
+        attemptsLeft === 1
+          ? overallSignal
+          : AbortSignal.any([overallSignal, AbortSignal.timeout(Math.max(1, Math.floor(remainingMs / attemptsLeft)))]);
+
+      try {
+        const response = await this.doFetch(this.urls[index]!, {
+          headers,
+          signal: bounded,
+          redirect: knownCdn ? 'manual' : undefined,
+        });
+        if (response.status === 200) {
+          const body = new Uint8Array(await response.arrayBuffer());
+          const module = await this.decrypt(body);
+          return { ...module, etag: response.headers.get('ETag') ?? '' };
+        }
+        await response.body?.cancel();
+        const { status } = response;
+        if (status === 404 && index === 0) throw await this.onMissing(overallSignal);
+        if (status === 304) {
+          if (!headers['If-None-Match']) throw new Error('module CDN: HTTP 304 to an unconditional request');
+          throw new NotModified();
+        }
+        if (status === 404 || (knownCdn && status === 403) || status === 408 || status === 429 || status >= 500) {
+          throw new Error(`module CDN: HTTP ${status}`);
+        }
+        throw new TerminalError(`module CDN: HTTP ${status}`);
+      } catch (error) {
+        if (
+          attemptsLeft === 1 ||
+          overallSignal.aborted ||
+          performance.now() >= deadline ||
+          error instanceof NotModified ||
+          error instanceof NotPublished ||
+          error instanceof TerminalError
+        ) {
+          throw error;
+        }
+      }
     }
-    if (response.status === 304) {
-      await response.body?.cancel();
-      // Without an If-None-Match there is nothing it can mean; retry like any failed fetch.
-      if (!this.etag) throw new Error('module CDN: HTTP 304 to an unconditional request');
-      throw new NotModified();
-    }
-    if (response.status === 408 || response.status === 429 || response.status >= 500) {
-      await response.body?.cancel();
-      throw new Error(`module CDN: HTTP ${response.status}`);
-    }
-    if (response.status !== 200) {
-      await response.body?.cancel();
-      throw new TerminalError(`module CDN: HTTP ${response.status}`);
-    }
-    const body = new Uint8Array(await response.arrayBuffer());
-    const module = await this.decrypt(body);
-    return { ...module, etag: response.headers.get('ETag') ?? '' };
   }
 
   /** Records `etag` as installed. Later fetches are conditional on it. */

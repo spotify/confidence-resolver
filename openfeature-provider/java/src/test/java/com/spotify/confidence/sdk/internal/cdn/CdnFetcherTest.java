@@ -2,6 +2,9 @@ package com.spotify.confidence.sdk.internal.cdn;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.google.protobuf.ByteString;
 import com.spotify.confidence.flags.wasm.v1.ClientModule;
@@ -10,12 +13,20 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.crypto.Cipher;
@@ -29,6 +40,10 @@ class CdnFetcherTest {
 
   private static final String SECRET = "test-secret";
   private static final String PROFILE = "TEST_PROFILE_1";
+
+  private static final String DEFAULT_CDN = "https://confidence-resolver-module-cdn.spotifycdn.com";
+  private static final String AK_CDN = "https://confidence-resolver-module-cdn-ak.spotifycdn.com";
+  private static final String FA_CDN = "https://confidence-resolver-module-cdn-fa.spotifycdn.com";
 
   private final SecureRandom random = new SecureRandom();
   private FakeCdn cdn;
@@ -243,6 +258,141 @@ class CdnFetcherTest {
   }
 
   @Test
+  void defaultCdnTriesAkThenFaWithTheSamePathAndETag() {
+    byte[] key = newKey();
+    byte[] artifact = encrypt(key, module(new byte[] {9, 8, 7}, "jwt-fallback"));
+    List<HttpRequest> requests = new ArrayList<>();
+    HttpClient client =
+        mockClient(
+            requests,
+            cdnResponse(403),
+            cdnResponse(404),
+            response(200, artifact, Map.of("ETag", List.of("\"v2\""))));
+    CdnFetcher fetcher = CdnFetcher.create(SECRET, key, "", PROFILE, client);
+    fetcher.accept("\"v1\"");
+
+    CdnFetcher.FetchedModule module = fetcher.fetch(Duration.ofSeconds(30));
+
+    assertThat(module.wasm()).containsExactly(9, 8, 7);
+    assertThat(module.logToken()).isEqualTo("jwt-fallback");
+    assertThat(module.etag()).isEqualTo("\"v2\"");
+    String path = "/modules/" + sha256Hex(SECRET) + "/test_profile_1.wasm.enc";
+    assertThat(requests)
+        .extracting(HttpRequest::uri)
+        .containsExactly(
+            URI.create(DEFAULT_CDN + path), URI.create(AK_CDN + path), URI.create(FA_CDN + path));
+    assertThat(requests)
+        .allSatisfy(
+            request -> {
+              assertThat(request.method()).isEqualTo("GET");
+              assertThat(request.headers().firstValue("If-None-Match")).contains("\"v1\"");
+              assertThat(request.headers().firstValue("Authorization")).isEmpty();
+            });
+    assertThat(requests.get(0).timeout()).contains(Duration.ofSeconds(10));
+    assertThat(requests.get(1).timeout().orElseThrow())
+        .isBetween(Duration.ofSeconds(13), Duration.ofSeconds(15));
+    assertThat(requests.get(2).timeout().orElseThrow())
+        .isBetween(Duration.ofSeconds(26), Duration.ofSeconds(30));
+  }
+
+  @Test
+  void explicitCdnTriesOnlyItsPeerAndPreservesNotModified() {
+    for (List<String> order : List.of(List.of(AK_CDN, FA_CDN), List.of(FA_CDN, AK_CDN))) {
+      List<HttpRequest> requests = new ArrayList<>();
+      HttpClient client = mockClient(requests, cdnResponse(503), cdnResponse(304));
+      CdnFetcher fetcher = CdnFetcher.create(SECRET, newKey(), order.get(0) + "/", PROFILE, client);
+
+      assertThatThrownBy(fetcher::fetch).isExactlyInstanceOf(NotModifiedException.class);
+      assertThat(requests)
+          .extracting(request -> request.uri().getHost())
+          .containsExactlyElementsOf(
+              order.stream().map(base -> URI.create(base).getHost()).toList());
+    }
+  }
+
+  @Test
+  void customCdnDoesNotTryAnotherHost() {
+    for (int status : List.of(403, 503)) {
+      List<HttpRequest> requests = new ArrayList<>();
+      HttpClient client = mockClient(requests, cdnResponse(status));
+      CdnFetcher fetcher =
+          CdnFetcher.create(SECRET, newKey(), "https://cdn.example", PROFILE, client);
+
+      assertThatThrownBy(fetcher::fetch)
+          .isExactlyInstanceOf(status == 403 ? TerminalCdnException.class : CdnException.class)
+          .hasMessage("module CDN: " + status);
+      assertThat(requests)
+          .extracting(request -> request.uri().getHost())
+          .containsExactly("cdn.example");
+    }
+  }
+
+  @Test
+  void primary404RegistersOnceWithoutFallback() {
+    List<HttpRequest> requests = new ArrayList<>();
+    HttpClient client = mockClient(requests, cdnResponse(404), cdnResponse(204), cdnResponse(404));
+    when(client.followRedirects()).thenReturn(HttpClient.Redirect.NEVER);
+    String registrationUrl = "https://resolver.example/v1/profile:register";
+    CdnFetcher fetcher =
+        CdnFetcher.createForTest(
+            SECRET, newKey(), DEFAULT_CDN + "/", PROFILE, client, registrationUrl);
+
+    assertThatThrownBy(fetcher::fetch).isExactlyInstanceOf(NotPublishedException.class);
+    assertThatThrownBy(fetcher::fetch).isExactlyInstanceOf(NotPublishedException.class);
+    assertThat(requests).extracting(HttpRequest::method).containsExactly("GET", "POST", "GET");
+    assertThat(requests)
+        .extracting(request -> request.uri().getHost())
+        .containsExactly(
+            URI.create(DEFAULT_CDN).getHost(),
+            "resolver.example",
+            URI.create(DEFAULT_CDN).getHost());
+    assertThat(requests.get(1).uri()).isEqualTo(URI.create(registrationUrl));
+    assertThat(requests.get(1).headers().firstValue("Authorization"))
+        .contains("ClientSecret " + SECRET);
+  }
+
+  @Test
+  void lastFallback404IsACdnErrorWithoutRegistration() {
+    List<HttpRequest> requests = new ArrayList<>();
+    HttpClient client = mockClient(requests, cdnResponse(429), cdnResponse(404), cdnResponse(404));
+    CdnFetcher fetcher = CdnFetcher.create(SECRET, newKey(), null, PROFILE, client);
+
+    assertThatThrownBy(fetcher::fetch)
+        .isExactlyInstanceOf(CdnException.class)
+        .hasMessage("module CDN: 404");
+    assertThat(requests).extracting(HttpRequest::method).containsExactly("GET", "GET", "GET");
+  }
+
+  @Test
+  void fallbackArtifactErrorStopsFailover() {
+    List<HttpRequest> requests = new ArrayList<>();
+    HttpClient client = mockClient(requests, cdnResponse(408), cdnResponse(200));
+    CdnFetcher fetcher = CdnFetcher.create(SECRET, newKey(), null, PROFILE, client);
+
+    assertThatThrownBy(fetcher::fetch)
+        .isExactlyInstanceOf(TerminalCdnException.class)
+        .hasMessage("module artifact too short");
+    assertThat(requests).hasSize(2);
+  }
+
+  @Test
+  void doesNotFollowRedirectReturnedByFallback() {
+    List<HttpRequest> requests = new ArrayList<>();
+    HttpClient client =
+        mockClient(
+            requests,
+            cdnResponse(503),
+            response(
+                307, new byte[0], Map.of("Location", List.of("https://storage.example/module"))));
+    CdnFetcher fetcher = CdnFetcher.create(SECRET, newKey(), null, PROFILE, client);
+
+    assertThatThrownBy(fetcher::fetch)
+        .isExactlyInstanceOf(TerminalCdnException.class)
+        .hasMessage("module CDN: 307");
+    assertThat(requests).hasSize(2);
+  }
+
+  @Test
   void parsesValidatingKeys() {
     String valid = "aB".repeat(32);
     assertThat(CdnFetcher.parseKey(valid)).hasSize(32);
@@ -255,7 +405,74 @@ class CdnFetcherTest {
     }
   }
 
-  // ---------------------------------------------------------------- helpers
+  @Test
+  void stalledBodyTimesOutAndLeavesTimeForFallback() {
+    List<HttpRequest> requests = new ArrayList<>();
+    CompletableFuture<HttpResponse<byte[]>> stalled = new CompletableFuture<>();
+    HttpClient client = mockClient(requests, stalled, cdnResponse(304));
+    CdnFetcher fetcher = CdnFetcher.create(SECRET, newKey(), null, PROFILE, client);
+
+    assertThatThrownBy(() -> fetcher.fetch(Duration.ofMillis(600)))
+        .isExactlyInstanceOf(NotModifiedException.class);
+    assertThat(stalled).isCancelled();
+    assertThat(requests).hasSize(2);
+  }
+
+  @Test
+  void transportFailureTriggersFallback() {
+    List<HttpRequest> requests = new ArrayList<>();
+    HttpClient client =
+        mockClient(
+            requests,
+            CompletableFuture.failedFuture(new IOException("connection reset")),
+            cdnResponse(304));
+    CdnFetcher fetcher = CdnFetcher.create(SECRET, newKey(), null, PROFILE, client);
+
+    assertThatThrownBy(fetcher::fetch).isExactlyInstanceOf(NotModifiedException.class);
+    assertThat(requests).hasSize(2);
+  }
+
+  @Test
+  void cancellationHonoredWithoutFallback() {
+    List<HttpRequest> requests = new ArrayList<>();
+    CdnFetcher fetcher = CdnFetcher.create(SECRET, newKey(), null, PROFILE, mockClient(requests));
+
+    Thread.currentThread().interrupt();
+    try {
+      assertThatThrownBy(fetcher::fetch)
+          .isInstanceOf(CdnException.class)
+          .hasMessageContaining("interrupted");
+    } finally {
+      Thread.interrupted();
+    }
+    assertThat(requests).isEmpty();
+  }
+
+  private static HttpClient mockClient(
+      List<HttpRequest> requests, CompletableFuture<?>... replies) {
+    HttpClient client = mock(HttpClient.class);
+    when(client.sendAsync(any(HttpRequest.class), any()))
+        .thenAnswer(
+            invocation -> {
+              requests.add(invocation.getArgument(0));
+              return replies[requests.size() - 1];
+            });
+    return client;
+  }
+
+  private static CompletableFuture<HttpResponse<byte[]>> cdnResponse(int status) {
+    return response(status, new byte[0], Map.of());
+  }
+
+  @SuppressWarnings("unchecked")
+  private static CompletableFuture<HttpResponse<byte[]>> response(
+      int status, byte[] body, Map<String, List<String>> headers) {
+    HttpResponse<byte[]> response = mock(HttpResponse.class);
+    when(response.statusCode()).thenReturn(status);
+    when(response.headers()).thenReturn(HttpHeaders.of(headers, (name, value) -> true));
+    when(response.body()).thenReturn(body);
+    return CompletableFuture.completedFuture(response);
+  }
 
   private void startResolver(HttpHandler handler) {
     try {

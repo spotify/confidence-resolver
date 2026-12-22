@@ -229,3 +229,109 @@ def test_parse_key():
         with pytest.raises(ValueError) as e:
             parse_key(bad)
         assert bad == "" or bad not in str(e.value)
+
+
+_CDN_HOST = "confidence-resolver-module-cdn.spotifycdn.com"
+_AK_HOST = "confidence-resolver-module-cdn-ak.spotifycdn.com"
+_FA_HOST = "confidence-resolver-module-cdn-fa.spotifycdn.com"
+
+
+@pytest.mark.parametrize(
+    ("base_url", "hosts", "failures"),
+    [
+        (None, [_CDN_HOST, _AK_HOST, _FA_HOST], [403, 404]),
+        (f"https://{_AK_HOST}/", [_AK_HOST, _FA_HOST], [503]),
+        (f"https://{_FA_HOST}", [_FA_HOST, _AK_HOST], [403]),
+    ],
+)
+def test_fallback_preserves_path_and_etag(base_url, hosts, failures):
+    digest = hashlib.sha256(SECRET.encode()).hexdigest()
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.host)
+        assert req.method == "GET"
+        assert req.url.path == f"/modules/{digest}/openfeature_st_1.wasm.enc"
+        assert req.headers["If-None-Match"] == '"v1"'
+        if len(calls) == len(hosts):
+            return httpx.Response(304)
+        return httpx.Response(failures[len(calls) - 1])
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        f = Fetcher(SECRET, os.urandom(32), PROFILE, client, base_url=base_url)
+        f.accept('"v1"')
+        with pytest.raises(NotModifiedError):
+            f.fetch()
+    assert calls == hosts
+
+
+def test_fallback_after_timeout_downloads_from_pinned_cdn():
+    key = os.urandom(32)
+    artifact = encrypt(key, b"wasm-timeout-fallback", "jwt-timeout-fallback")
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.host)
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("primary read timed out")
+        return httpx.Response(200, content=artifact, headers={"ETag": '"v2"'})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        f = Fetcher(SECRET, key, PROFILE, client, timeout=1.0)
+        module = f.fetch()
+        assert module.wasm == b"wasm-timeout-fallback"
+        assert module.etag == '"v2"'
+    assert calls == [_CDN_HOST, _AK_HOST]
+
+
+def test_poll_budget_prevents_fallback_after_deadline(monkeypatch):
+    now = 0.0
+    monkeypatch.setattr("confidence._internal.cdn.fetcher.monotonic", lambda: now)
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal now
+        calls.append(req.url.host)
+        assert 0 < req.extensions["timeout"]["read"] < 1.0
+        now = 1.0
+        raise httpx.ReadTimeout("primary read timed out")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        f = Fetcher(SECRET, os.urandom(32), PROFILE, client, timeout=1.0)
+        with pytest.raises(RetryableError, match="ReadTimeout"):
+            f.fetch()
+    assert calls == [_CDN_HOST]
+
+
+def test_custom_base_url_does_not_fall_back():
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.host)
+        return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        f = Fetcher(
+            SECRET,
+            os.urandom(32),
+            PROFILE,
+            client,
+            base_url="https://custom-cdn.example.com",
+        )
+        with pytest.raises(RetryableError):
+            f.fetch()
+    assert calls == ["custom-cdn.example.com"]
+
+
+def test_primary_404_registers_without_trying_other_cdns():
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append((req.method, req.url.host))
+        return httpx.Response(200 if req.method == "POST" else 404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        f = Fetcher(SECRET, os.urandom(32), PROFILE, client)
+        with pytest.raises(NotPublishedError):
+            f.fetch()
+    assert calls == [("GET", _CDN_HOST), ("POST", "resolver.confidence.dev")]

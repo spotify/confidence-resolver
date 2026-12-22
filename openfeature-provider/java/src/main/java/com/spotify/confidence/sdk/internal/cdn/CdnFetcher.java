@@ -10,7 +10,11 @@ import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
@@ -28,13 +32,18 @@ public final class CdnFetcher {
   public static final String DEFAULT_BASE_URL =
       "https://confidence-resolver-module-cdn.spotifycdn.com";
 
+  private static final String AK_BASE_URL =
+      "https://confidence-resolver-module-cdn-ak.spotifycdn.com";
+  private static final String FA_BASE_URL =
+      "https://confidence-resolver-module-cdn-fa.spotifycdn.com";
+
   private static final int NONCE_SIZE = 12;
   private static final int TAG_BITS = 128;
 
   /** A decrypted module. The wasm embeds the client secret: never log it or write it to disk. */
   public record FetchedModule(byte[] wasm, String logToken, String etag) {}
 
-  private final String url;
+  private final List<String> urls;
   private final SecretKey key;
   private final HttpClient client;
   private final ProfileRegistration registration;
@@ -103,14 +112,23 @@ public final class CdnFetcher {
       throw new IllegalArgumentException("encryption key must be 32 bytes (AES-256)");
     }
     this.key = new SecretKeySpec(key, "AES");
-    if (baseUrl == null || baseUrl.isEmpty()) {
-      baseUrl = DEFAULT_BASE_URL;
-    }
+    String primary =
+        baseUrl == null || baseUrl.isEmpty() ? DEFAULT_BASE_URL : baseUrl.replaceFirst("/+$", "");
+    List<String> bases =
+        switch (primary) {
+          case DEFAULT_BASE_URL -> List.of(primary, AK_BASE_URL, FA_BASE_URL);
+          case AK_BASE_URL -> List.of(primary, FA_BASE_URL);
+          case FA_BASE_URL -> List.of(primary, AK_BASE_URL);
+          default -> List.of(primary);
+        };
     this.client = client == null ? HttpClient.newHttpClient() : client;
-    String sum = sha256Hex(clientSecret);
-    String cdnProfileName = profile.toLowerCase(Locale.ROOT);
-    this.url =
-        baseUrl.replaceFirst("/+$", "") + "/modules/" + sum + "/" + cdnProfileName + ".wasm.enc";
+    String path =
+        "/modules/"
+            + sha256Hex(clientSecret)
+            + "/"
+            + profile.toLowerCase(Locale.ROOT)
+            + ".wasm.enc";
+    this.urls = bases.stream().map(base -> base + path).toList();
     this.registration =
         new ProfileRegistration(clientSecret, profile, this.client, registrationUrlForTesting);
   }
@@ -123,34 +141,77 @@ public final class CdnFetcher {
   /**
    * Downloads and decrypts the module. Throws {@link NotModifiedException} when the module matches
    * the last accepted ETag. Call {@link #accept(String)} once the module is installed, so that a
-   * module that fails to install is fetched again in full. The timeout bounds one attempt, so a
-   * stalling CDN cannot wedge the caller past its own deadline.
+   * module that fails to install is fetched again in full. The timeout is shared by all attempts
+   * and any profile registration.
    */
   public synchronized FetchedModule fetch(Duration timeout) {
-    long deadline = System.nanoTime() + timeout.toNanos();
-    HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url)).timeout(timeout).GET();
-    String etag = acceptedEtag.get();
-    if (etag != null && !etag.isEmpty()) {
-      request.header("If-None-Match", etag);
+    if (Thread.currentThread().isInterrupted()) {
+      throw new CdnException("module CDN: interrupted", new InterruptedException());
     }
+    if (timeout.isZero() || timeout.isNegative()) {
+      throw new IllegalArgumentException("module CDN timeout must be positive");
+    }
+    long remaining = timeout.toNanos();
+    long now = System.nanoTime();
+    long deadline = now + remaining;
+    String etag = acceptedEtag.get();
+    for (int i = 0; ; i++) {
+      long attemptNanos = Math.max(1, remaining / (urls.size() - i));
+      HttpRequest.Builder request =
+          HttpRequest.newBuilder(URI.create(urls.get(i)))
+              .timeout(Duration.ofNanos(attemptNanos))
+              .GET();
+      if (etag != null && !etag.isEmpty()) {
+        request.header("If-None-Match", etag);
+      }
+      try {
+        return fetchAttempt(request.build(), now + attemptNanos, deadline, i == 0);
+      } catch (NotModifiedException | NotPublishedException | TerminalCdnException e) {
+        throw e;
+      } catch (CdnException e) {
+        now = System.nanoTime();
+        remaining = deadline - now;
+        if (i + 1 == urls.size() || remaining <= 0 || Thread.currentThread().isInterrupted()) {
+          throw e;
+        }
+      }
+    }
+  }
+
+  private FetchedModule fetchAttempt(
+      HttpRequest request, long attemptDeadline, long deadline, boolean primary) {
     final HttpResponse<byte[]> response;
+    // Bound body download as well as the wait for response headers.
+    var pending = client.sendAsync(request, HttpResponse.BodyHandlers.ofByteArray());
     try {
-      response = client.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
-    } catch (IOException e) {
-      throw new CdnException("module CDN: " + e.getMessage(), e);
+      response =
+          pending.get(Math.max(0, attemptDeadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+    } catch (TimeoutException e) {
+      pending.cancel(true);
+      throw new CdnException("module CDN: request timed out", e);
     } catch (InterruptedException e) {
+      pending.cancel(true);
       Thread.currentThread().interrupt();
       throw new CdnException("module CDN: interrupted", e);
+    } catch (ExecutionException e) {
+      if (e.getCause() instanceof IOException cause) {
+        throw new CdnException("module CDN: " + cause.getMessage(), cause);
+      }
+      throw new TerminalCdnException("module CDN: request failed", e.getCause());
     }
     int status = response.statusCode();
     if (status == 304) {
       throw new NotModifiedException();
     }
-    if (status == 404) {
+    if (status == 404 && primary) {
       onMissing(deadline - System.nanoTime());
       throw new NotPublishedException();
     }
-    if (status == 408 || status == 429 || status >= 500) {
+    if (status == 404
+        || (status == 403 && urls.size() > 1)
+        || status == 408
+        || status == 429
+        || status >= 500) {
       throw new CdnException("module CDN: " + status);
     }
     if (status != 200) {

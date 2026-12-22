@@ -391,3 +391,241 @@ func TestParseKey(t *testing.T) {
 		}
 	}
 }
+
+func TestCDNFallbackOrder(t *testing.T) {
+	const (
+		defaultHost = "confidence-resolver-module-cdn.spotifycdn.com"
+		akHost      = "confidence-resolver-module-cdn-ak.spotifycdn.com"
+		faHost      = "confidence-resolver-module-cdn-fa.spotifycdn.com"
+		customHost  = "custom-cdn.test"
+	)
+	for _, tc := range []struct {
+		name, baseURL string
+		hosts         []string
+	}{
+		{"default", "", []string{defaultHost, akHost, faHost}},
+		{"explicit default", "https://" + defaultHost, []string{defaultHost, akHost, faHost}},
+		{"explicit ak", "https://" + akHost + "/", []string{akHost, faHost}},
+		{"explicit fa", "https://" + faHost, []string{faHost, akHost}},
+		{"custom", "https://" + customHost, []string{customHost}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := newKey(t)
+			artifact := encrypt(t, key, &wasmpb.ClientModule{Module: []byte("wasm"), LogToken: "jwt"})
+			sum := sha256.Sum256([]byte(secret))
+			path := "/modules/" + hex.EncodeToString(sum[:]) + "/test_module.wasm.enc"
+			calls := 0
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if calls >= len(tc.hosts) || r.URL.Host != tc.hosts[calls] || r.URL.Scheme != "https" || r.URL.Path != path ||
+					r.Method != http.MethodGet || r.Header.Get("If-None-Match") != `"v1"` || r.Header.Get("Authorization") != "" {
+					t.Fatalf("unexpected request %d: %s %s", calls+1, r.Method, r.URL)
+				}
+				calls++
+				switch {
+				case calls == 1:
+					return response(http.StatusServiceUnavailable, ""), nil
+				case calls < len(tc.hosts):
+					return response(http.StatusNotFound, ""), nil
+				default:
+					resp := response(http.StatusOK, string(artifact))
+					resp.Header.Set("ETag", `"v2"`)
+					return resp, nil
+				}
+			})}
+			f, err := NewFetcher(secret, key, testProfile, tc.baseURL, "", client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Accept(`"v1"`)
+			m, err := f.Fetch(context.Background())
+			if len(tc.hosts) == 1 {
+				if err == nil || err.Error() != "module CDN: HTTP 503" {
+					t.Fatalf("Fetch: got %v, want CDN 503", err)
+				}
+			} else if err != nil || m.ETag != `"v2"` || string(m.Wasm) != "wasm" || m.LogToken != "jwt" {
+				t.Fatalf("Fetch: module=%+v err=%v", m, err)
+			}
+			if calls != len(tc.hosts) {
+				t.Errorf("got %d requests, want %d", calls, len(tc.hosts))
+			}
+		})
+	}
+}
+
+func TestCDNFallbackStopsWithResult(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		primaryStatus int
+		altStatus     int
+		body          string
+		want          error
+		message       string
+		terminal      bool
+		calls         int
+	}{
+		{name: "primary 304", primaryStatus: 304, want: ErrNotModified, calls: 1},
+		{name: "known 403", primaryStatus: 403, altStatus: 304, want: ErrNotModified, calls: 2},
+		{name: "request timeout", primaryStatus: 408, altStatus: 304, want: ErrNotModified, calls: 2},
+		{name: "rate limit", primaryStatus: 429, altStatus: 304, want: ErrNotModified, calls: 2},
+		{name: "primary artifact error", primaryStatus: 200, body: "bad", message: "module artifact too short", terminal: true, calls: 1},
+		{name: "fallback artifact error", primaryStatus: 503, altStatus: 200, body: "bad", message: "module artifact too short", terminal: true, calls: 2},
+		{name: "all fallbacks missing", primaryStatus: 503, altStatus: 404, message: "module CDN: HTTP 404", calls: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Host, ".spotifycdn.com") {
+					t.Fatalf("unexpected request: %s %s", r.Method, r.URL)
+				}
+				calls++
+				if calls == 1 {
+					return response(tc.primaryStatus, tc.body), nil
+				}
+				return response(tc.altStatus, tc.body), nil
+			})}
+			f, err := NewFetcher(secret, newKey(t), testProfile, "", "", client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.Fetch(context.Background())
+			var terminal *TerminalError
+			if tc.message != "" {
+				if err == nil || err.Error() != tc.message || errors.As(err, &terminal) != tc.terminal || errors.Is(err, ErrNotPublished) {
+					t.Errorf("Fetch: got %v, want %q (terminal=%v), not ErrNotPublished", err, tc.message, tc.terminal)
+				}
+			} else if !errors.Is(err, tc.want) {
+				t.Errorf("Fetch: got %v, want %v", err, tc.want)
+			}
+			if calls != tc.calls {
+				t.Errorf("got %d requests, want %d", calls, tc.calls)
+			}
+		})
+	}
+}
+
+func TestCDNRedirectPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, baseURL      string
+		fallback, redirect bool
+	}{
+		{name: "built-in primary"},
+		{name: "built-in fallback", fallback: true},
+		{name: "custom", baseURL: "https://custom-cdn.test", redirect: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const target = "https://redirect.test/module"
+			policyCalled, followed := false, false
+			client := &http.Client{
+				CheckRedirect: func(*http.Request, []*http.Request) error {
+					policyCalled = true
+					return nil
+				},
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					switch r.URL.String() {
+					case target:
+						followed = true
+						return response(http.StatusNotModified, ""), nil
+					default:
+						if tc.fallback && r.URL.Host == strings.TrimPrefix(DefaultBaseURL, "https://") {
+							return response(http.StatusBadGateway, ""), nil
+						}
+						resp := response(http.StatusTemporaryRedirect, "")
+						resp.Header.Set("Location", target)
+						return resp, nil
+					}
+				}),
+			}
+			f, err := NewFetcher(secret, newKey(t), testProfile, tc.baseURL, "", client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = f.Fetch(context.Background())
+			if tc.redirect {
+				if !errors.Is(err, ErrNotModified) {
+					t.Errorf("Fetch: got %v, want ErrNotModified", err)
+				}
+			} else {
+				var terminal *TerminalError
+				if !errors.As(err, &terminal) || err.Error() != "module CDN: HTTP 307" {
+					t.Errorf("Fetch: got %v, want terminal CDN 307", err)
+				}
+			}
+			if policyCalled != tc.redirect || followed != tc.redirect {
+				t.Errorf("redirect policy called=%v, followed=%v, want both %v", policyCalled, followed, tc.redirect)
+			}
+		})
+	}
+}
+
+func TestPrimaryCDNMissRegistersWithoutFallback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	calls := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		switch {
+		case calls == 1 && r.Method == http.MethodGet && strings.HasPrefix(r.URL.String(), DefaultBaseURL+"/modules/"):
+			return response(http.StatusNotFound, ""), nil
+		case calls == 2 && r.Method == http.MethodPost && r.URL.String() == defaultRegistrationURL:
+			if got, _ := r.Context().Deadline(); !got.Equal(deadline) {
+				t.Errorf("registration deadline: got %v, want %v", got, deadline)
+			}
+			return response(http.StatusOK, ""), nil
+		default:
+			t.Fatalf("unexpected request %d: %s %s", calls, r.Method, r.URL)
+			return nil, nil
+		}
+	})}
+	f, err := NewFetcher(secret, newKey(t), testProfile, "", "", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Fetch(ctx); !errors.Is(err, ErrNotPublished) || calls != 2 {
+		t.Fatalf("Fetch: err=%v calls=%d, want ErrNotPublished and 2 requests", err, calls)
+	}
+}
+
+func TestCDNFallbackSharesDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	var deadlines []time.Time
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		attemptDeadline, _ := r.Context().Deadline()
+		deadlines = append(deadlines, attemptDeadline)
+		if len(deadlines) < 3 {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}
+		return response(http.StatusNotModified, ""), nil
+	})}
+	f, err := NewFetcher(secret, newKey(t), testProfile, "", "", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Fetch(ctx); !errors.Is(err, ErrNotModified) {
+		t.Fatalf("Fetch: got %v, want ErrNotModified", err)
+	}
+	if len(deadlines) != 3 || !deadlines[0].Before(deadlines[1]) || !deadlines[1].Before(deadline) || !deadlines[2].Equal(deadline) {
+		t.Fatalf("attempt deadlines: got %v, want two splits then %v", deadlines, deadline)
+	}
+}
+
+func TestCDNFallbackHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		cancel()
+		return response(http.StatusServiceUnavailable, ""), nil
+	})}
+	f, err := NewFetcher(secret, newKey(t), testProfile, "", "", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Fetch(ctx); !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("Fetch: err=%v calls=%d, want context.Canceled and 1 request", err, calls)
+	}
+}

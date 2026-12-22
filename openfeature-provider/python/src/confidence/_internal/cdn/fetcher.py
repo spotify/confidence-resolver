@@ -4,6 +4,7 @@ import hashlib
 import json
 import threading
 from dataclasses import dataclass, field
+from time import monotonic
 
 import httpx
 from cryptography.exceptions import InvalidTag
@@ -12,6 +13,13 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from confidence.proto.confidence.flags.wasm.v1 import client_module_pb2
 
 DEFAULT_BASE_URL = "https://confidence-resolver-module-cdn.spotifycdn.com"
+_AKAMAI_BASE_URL = "https://confidence-resolver-module-cdn-ak.spotifycdn.com"
+_FASTLY_BASE_URL = "https://confidence-resolver-module-cdn-fa.spotifycdn.com"
+_CDN_FALLBACKS = {
+    DEFAULT_BASE_URL: (_AKAMAI_BASE_URL, _FASTLY_BASE_URL),
+    _AKAMAI_BASE_URL: (_FASTLY_BASE_URL,),
+    _FASTLY_BASE_URL: (_AKAMAI_BASE_URL,),
+}
 DEFAULT_REGISTRATION_URL = "https://resolver.confidence.dev/v1/profile:register"
 FETCH_TIMEOUT = 30.0
 REGISTRATION_TIMEOUT = 10.0
@@ -38,7 +46,7 @@ class NotPublishedError(Exception):
 
 
 class RetryableError(Exception):
-    """A transient failure: transport error, 408, 429 or 5xx."""
+    """A transient failure fetching from the module CDN."""
 
 
 class TerminalError(Exception):
@@ -69,8 +77,9 @@ class Fetcher:
         timeout: float = FETCH_TIMEOUT,
     ) -> None:
         digest = hashlib.sha256(client_secret.encode()).hexdigest()
+        path = f"/modules/{digest}/{profile.lower()}.wasm.enc"
         base = (base_url or DEFAULT_BASE_URL).rstrip("/")
-        self._url = f"{base}/modules/{digest}/{profile.lower()}.wasm.enc"
+        self._urls = tuple(url + path for url in (base, *_CDN_FALLBACKS.get(base, ())))
         self._aead = AESGCM(key)
         self._client = client
         self._client_secret = client_secret
@@ -87,44 +96,65 @@ class Fetcher:
         Raises NotModifiedError when it matches the last accepted ETag. Call accept() once the
         module is installed, so a module that fails to install is fetched again.
         """
+        deadline = monotonic() + self._timeout
+        error = RetryableError("module CDN: poll budget exceeded")
         with self._lock:
-            headers = {"If-None-Match": self._etag} if self._etag else {}
-            try:
-                resp = self._client.get(
-                    self._url,
-                    headers=headers,
-                    timeout=self._timeout,
-                    follow_redirects=False,
-                )
-            except httpx.HTTPError as e:
-                raise RetryableError(f"module CDN: {type(e).__name__}") from None
-            status = resp.status_code
-            if status == 404:
-                self._on_missing()
-            if status == 304:
-                raise NotModifiedError()
-            if status in (408, 429) or status >= 500:
-                raise RetryableError(f"module CDN: HTTP {status}")
-            if status != 200:
-                raise TerminalError(f"module CDN: HTTP {status}")
-            cm = self._decrypt(resp.content)
-            return Module(cm.module, cm.log_token, resp.headers.get("ETag", ""))
+            for index, url in enumerate(self._urls):
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    return self._fetch_from(url, remaining / (len(self._urls) - index))
+                except NotPublishedError:
+                    if index == 0:
+                        self._on_missing(deadline - monotonic())
+                    error = RetryableError("module CDN: HTTP 404")
+                except RetryableError as exc:
+                    error = exc
+        raise error
+
+    def _fetch_from(self, url: str, timeout: float) -> Module:
+        headers = {"If-None-Match": self._etag} if self._etag else {}
+        try:
+            resp = self._client.get(
+                url,
+                headers=headers,
+                timeout=timeout,
+                follow_redirects=False,
+            )
+        except httpx.HTTPError as e:
+            raise RetryableError(f"module CDN: {type(e).__name__}") from None
+        status = resp.status_code
+        if status == 404:
+            raise NotPublishedError()
+        if status == 304:
+            raise NotModifiedError()
+        if (
+            (status == 403 and len(self._urls) > 1)
+            or status in (408, 429)
+            or status >= 500
+        ):
+            raise RetryableError(f"module CDN: HTTP {status}")
+        if status != 200:
+            raise TerminalError(f"module CDN: HTTP {status}")
+        cm = self._decrypt(resp.content)
+        return Module(cm.module, cm.log_token, resp.headers.get("ETag", ""))
 
     def accept(self, etag: str) -> None:
         """Records etag as installed. Later fetches are conditional on it."""
         with self._lock:
             self._etag = etag
 
-    def _on_missing(self) -> None:
-        if not self._registered:
+    def _on_missing(self, remaining: float) -> None:
+        if not self._registered and remaining > 0:
             try:
-                self._register()
+                self._register(min(remaining, REGISTRATION_TIMEOUT))
             except RetryableError as e:
                 raise NotPublishedError(str(e)) from None
             self._registered = True
         raise NotPublishedError("no module published for this credential")
 
-    def _register(self) -> None:
+    def _register(self, timeout: float) -> None:
         try:
             resp = self._client.post(
                 self._registration_url,
@@ -133,7 +163,7 @@ class Fetcher:
                     "Authorization": f"ClientSecret {self._client_secret}",
                     "Content-Type": "application/json",
                 },
-                timeout=REGISTRATION_TIMEOUT,
+                timeout=timeout,
                 follow_redirects=False,
             )
         except httpx.TimeoutException:

@@ -26,6 +26,9 @@ import (
 const DefaultBaseURL = "https://confidence-resolver-module-cdn.spotifycdn.com"
 
 const (
+	akBaseURL              = "https://confidence-resolver-module-cdn-ak.spotifycdn.com"
+	faBaseURL              = "https://confidence-resolver-module-cdn-fa.spotifycdn.com"
+	defaultFetchTimeout    = 30 * time.Second
 	defaultRegistrationURL = "https://resolver.confidence.dev/v1/profile:register"
 	registrationTimeout    = 10 * time.Second
 )
@@ -53,7 +56,7 @@ func (e *TerminalError) Unwrap() error { return e.Err }
 
 // Fetcher polls one credential's module, using ETags for conditional requests.
 type Fetcher struct {
-	url                string
+	urls               []string
 	aead               cipher.AEAD
 	client             *http.Client
 	registrationURL    string
@@ -97,18 +100,35 @@ func NewFetcher(clientSecret string, key []byte, profile, baseURL, registrationU
 	if client == nil {
 		client = http.DefaultClient
 	}
-	registrationClient := *client
-	registrationClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+	noRedirectClient := *client
+	noRedirectClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
+	}
+	baseURL = strings.TrimRight(baseURL, "/")
+	urls := []string{baseURL}
+	switch baseURL {
+	case DefaultBaseURL:
+		urls = append(urls, akBaseURL, faBaseURL)
+	case akBaseURL:
+		urls = append(urls, faBaseURL)
+	case faBaseURL:
+		urls = append(urls, akBaseURL)
+	}
+	if len(urls) > 1 {
+		client = &noRedirectClient
 	}
 	registrationBody, _ := json.Marshal(map[string]string{"profile": profile})
 	sum := sha256.Sum256([]byte(clientSecret))
+	path := "/modules/" + hex.EncodeToString(sum[:]) + "/" + strings.ToLower(profile) + ".wasm.enc"
+	for i := range urls {
+		urls[i] += path
+	}
 	return &Fetcher{
-		url:  strings.TrimRight(baseURL, "/") + "/modules/" + hex.EncodeToString(sum[:]) + "/" + strings.ToLower(profile) + ".wasm.enc",
+		urls: urls,
 		aead: aead, client: client, clientSecret: clientSecret,
 		registrationURL:    registrationURL,
 		registrationBody:   registrationBody,
-		registrationClient: registrationClient,
+		registrationClient: noRedirectClient,
 	}, nil
 }
 
@@ -116,12 +136,47 @@ func NewFetcher(clientSecret string, key []byte, profile, baseURL, registrationU
 // last accepted ETag. Call Accept once the module is installed, so that a module that fails to
 // install is fetched again.
 func (f *Fetcher) Fetch(ctx context.Context) (*Module, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.url, nil)
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultFetchTimeout)
+		defer cancel()
+		deadline, _ = ctx.Deadline()
+	}
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	var lastErr error
+	for i, url := range f.urls {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		attemptCtx := ctx
+		cancel := func() {}
+		if remaining := len(f.urls) - i; remaining > 1 {
+			attemptCtx, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(remaining))
+		}
+		m, err := f.fetchModule(attemptCtx, url, i == 0)
+		cancel()
+
+		if err == ErrNotPublished {
+			return nil, f.onMissing(ctx)
+		}
+		var terminal *TerminalError
+		if err == nil || err == ErrNotModified || errors.As(err, &terminal) {
+			return m, err
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+func (f *Fetcher) fetchModule(ctx context.Context, url string, primary bool) (*Module, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -132,18 +187,17 @@ func (f *Fetcher) Fetch(ctx context.Context) (*Module, error) {
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode == http.StatusNotFound {
-		resp.Body.Close() // Release the CDN connection before registering.
-		return nil, f.onMissing(ctx)
-	}
 	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode == http.StatusNotModified:
+	switch status := resp.StatusCode; {
+	case status == http.StatusNotFound && primary:
+		return nil, ErrNotPublished
+	case status == http.StatusNotModified:
 		return nil, ErrNotModified
-	case resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
-		return nil, fmt.Errorf("module CDN: HTTP %d", resp.StatusCode)
-	case resp.StatusCode != http.StatusOK:
-		return nil, &TerminalError{fmt.Errorf("module CDN: HTTP %d", resp.StatusCode)}
+	case status == http.StatusNotFound, status == http.StatusForbidden && len(f.urls) > 1,
+		status == http.StatusRequestTimeout, status == http.StatusTooManyRequests, status >= 500:
+		return nil, fmt.Errorf("module CDN: HTTP %d", status)
+	case status != http.StatusOK:
+		return nil, &TerminalError{fmt.Errorf("module CDN: HTTP %d", status)}
 	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -160,6 +214,9 @@ func (f *Fetcher) Fetch(ctx context.Context) (*Module, error) {
 func (f *Fetcher) onMissing(ctx context.Context) error {
 	if f.registered {
 		return ErrNotPublished
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := f.register(ctx); err != nil {
 		if ctx.Err() != nil {
