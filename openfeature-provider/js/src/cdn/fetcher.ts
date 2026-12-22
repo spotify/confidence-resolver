@@ -9,6 +9,7 @@
 import { ClientModule } from '../proto/confidence/flags/wasm/v1/client_module';
 
 export const DEFAULT_CDN_URL = 'https://confidence-resolver-module-cdn.spotifycdn.com';
+export const DEFAULT_FALLBACK_BASE_URL = 'https://resolver.confidence.dev';
 export const DEFAULT_REGISTRATION_URL = 'https://resolver.confidence.dev/v1/profile:register';
 export const PROFILE = 'OPENFEATURE_ST_1';
 
@@ -62,12 +63,17 @@ export async function importModuleKey(hex: string): Promise<CryptoKey> {
   return crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
 }
 
-export async function moduleUrl(cdnUrl: string, clientSecret: string): Promise<string> {
+export async function modulePath(clientSecret: string): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(clientSecret)));
   const hash = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+  return `/modules/${hash}/${PROFILE.toLowerCase()}.wasm.enc`;
+}
+
+export async function moduleUrl(cdnUrl: string, clientSecret: string): Promise<string> {
   let base = cdnUrl;
   while (base.endsWith('/')) base = base.slice(0, -1);
-  return `${base}/modules/${hash}/${PROFILE.toLowerCase()}.wasm.enc`;
+  const path = await modulePath(clientSecret);
+  return `${base}${path}`;
 }
 
 /** Polls one credential's module, with ETags for conditional requests. */
@@ -80,6 +86,8 @@ export class Fetcher {
     private readonly options: FetcherOptions,
     private readonly key: CryptoKey,
     private readonly url: string,
+    private readonly fallbackUrl?: string,
+    private readonly path?: string,
   ) {
     this.doFetch = options.fetch ?? ((...args) => fetch(...args));
   }
@@ -87,8 +95,12 @@ export class Fetcher {
   /** Throws TerminalError if the encryption key is malformed. */
   static async create(options: FetcherOptions): Promise<Fetcher> {
     const key = await importModuleKey(options.encryptionKey);
-    const url = await moduleUrl(options.cdnUrl ?? DEFAULT_CDN_URL, options.clientSecret);
-    return new Fetcher(options, key, url);
+    const isDefaultCdn = !options.cdnUrl || options.cdnUrl.replace(/\/+$/, '') === DEFAULT_CDN_URL;
+    const path = await modulePath(options.clientSecret);
+    const base = (options.cdnUrl ?? DEFAULT_CDN_URL).replace(/\/+$/, '');
+    const url = `${base}${path}`;
+    const fallbackUrl = isDefaultCdn ? `${DEFAULT_FALLBACK_BASE_URL}${path}` : undefined;
+    return new Fetcher(options, key, url, fallbackUrl, path);
   }
 
   /**
@@ -98,8 +110,35 @@ export class Fetcher {
    * so a module that fails to install is fetched again.
    */
   async fetch(signal?: AbortSignal): Promise<Module> {
-    const timeout = AbortSignal.timeout(this.options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS);
-    const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    if (signal?.aborted) {
+      throw signal.reason ?? new Error('fetch aborted');
+    }
+    const timeoutMs = this.options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+    const overallTimeout = AbortSignal.timeout(timeoutMs);
+    const overallSignal = signal ? AbortSignal.any([signal, overallTimeout]) : overallTimeout;
+
+    const primaryTimeoutMs = this.fallbackUrl ? Math.max(1, Math.floor(timeoutMs / 2)) : timeoutMs;
+    const primaryTimeout = AbortSignal.timeout(primaryTimeoutMs);
+    const primarySignal = AbortSignal.any([overallSignal, primaryTimeout]);
+
+    try {
+      return await this.fetchPrimary(primarySignal, signal);
+    } catch (err) {
+      if (
+        err instanceof NotModified ||
+        err instanceof NotPublished ||
+        err instanceof TerminalError ||
+        !this.fallbackUrl ||
+        signal?.aborted ||
+        overallTimeout.aborted
+      ) {
+        throw err;
+      }
+      return await this.fetchFallback(overallSignal);
+    }
+  }
+
+  private async fetchPrimary(bounded: AbortSignal, signal?: AbortSignal): Promise<Module> {
     const headers: Record<string, string> = this.etag ? { 'If-None-Match': this.etag } : {};
     const response = await this.doFetch(this.url, { headers, signal: bounded });
     if (response.status === 404) {
@@ -123,6 +162,67 @@ export class Fetcher {
     const body = new Uint8Array(await response.arrayBuffer());
     const module = await this.decrypt(body);
     return { ...module, etag: response.headers.get('ETag') ?? '' };
+  }
+
+  private async fetchFallback(signal: AbortSignal): Promise<Module> {
+    const headers: Record<string, string> = this.etag ? { 'If-None-Match': this.etag } : {};
+    let response: Response;
+    try {
+      response = await this.doFetch(this.fallbackUrl!, { headers, signal, redirect: 'manual' });
+    } catch (err) {
+      throw new Error(`module fallback route: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    if (response.status !== 307) {
+      await response.body?.cancel();
+      throw new Error(`module fallback route: HTTP ${response.status}`);
+    }
+
+    const location = response.headers.get('Location');
+    if (!location) {
+      await response.body?.cancel();
+      throw new Error('module fallback: missing Location header');
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(location);
+    } catch {
+      await response.body?.cancel();
+      throw new Error('module fallback: invalid redirect location');
+    }
+
+    const expectedPath = `/confidence-per-client-modules${this.path}`;
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.hostname !== 'storage.googleapis.com' ||
+      parsed.pathname !== expectedPath
+    ) {
+      await response.body?.cancel();
+      throw new Error('module fallback: invalid redirect target');
+    }
+
+    let gcsResponse: Response;
+    try {
+      gcsResponse = await this.doFetch(location, { headers, signal });
+    } catch (err) {
+      throw new Error(`module fallback storage: ${err instanceof Error ? err.message : String(err)}`);
+    }
+
+    if (gcsResponse.status === 304) {
+      await gcsResponse.body?.cancel();
+      if (!this.etag) throw new Error('module CDN: HTTP 304 to an unconditional request');
+      throw new NotModified();
+    }
+    if (gcsResponse.status !== 200) {
+      await gcsResponse.body?.cancel();
+      throw new Error(`module fallback storage: HTTP ${gcsResponse.status}`);
+    }
+
+    const body = new Uint8Array(await gcsResponse.arrayBuffer());
+    const module = await this.decrypt(body);
+    const etag = gcsResponse.headers.get('ETag') ?? '';
+    return { ...module, etag };
   }
 
   /** Records `etag` as installed. Later fetches are conditional on it. */

@@ -1,6 +1,7 @@
 package cdn
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -389,5 +390,301 @@ func TestParseKey(t *testing.T) {
 		if _, err := ParseKey(bad); err == nil {
 			t.Errorf("ParseKey(%q) accepted", bad)
 		}
+	}
+}
+
+func TestFallbackOnTransientError(t *testing.T) {
+	key := newKey(t)
+	goodBody := encrypt(t, key, &wasmpb.ClientModule{Module: []byte("wasm-fallback"), LogToken: "fallback-jwt"})
+	sum := sha256.Sum256([]byte(secret))
+	expectedPath := "/confidence-per-client-modules/modules/" + hex.EncodeToString(sum[:]) + "/test_module.wasm.enc"
+	gcsURL := "https://storage.googleapis.com" + expectedPath + "?X-Goog-Signature=test"
+
+	calls := []string{}
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.Method+" "+r.URL.Host+r.URL.Path)
+		if r.Header.Get("Authorization") != "" && r.URL.Host != "resolver.confidence.dev" {
+			t.Errorf("unexpected Authorization header sent to %s", r.URL.Host)
+		}
+		switch r.URL.Host {
+		case "confidence-resolver-module-cdn.spotifycdn.com":
+			return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader("server error"))}, nil
+		case "resolver.confidence.dev":
+			if r.URL.Path != "/modules/"+hex.EncodeToString(sum[:])+"/test_module.wasm.enc" {
+				t.Fatalf("unexpected fallback path: %s", r.URL.Path)
+			}
+			resp := &http.Response{
+				StatusCode: http.StatusTemporaryRedirect,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("")),
+			}
+			resp.Header.Set("Location", gcsURL)
+			return resp, nil
+		case "storage.googleapis.com":
+			if r.URL.Path != expectedPath {
+				t.Fatalf("unexpected GCS path: %s", r.URL.Path)
+			}
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(bytes.NewReader(goodBody)),
+			}
+			resp.Header.Set("ETag", `"v-fallback"`)
+			return resp, nil
+		default:
+			t.Fatalf("unexpected host: %s", r.URL.Host)
+			return nil, nil
+		}
+	})}
+
+	f, err := NewFetcher(secret, key, testProfile, "", "", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m, err := f.Fetch(context.Background())
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if string(m.Wasm) != "wasm-fallback" || m.LogToken != "fallback-jwt" || m.ETag != `"v-fallback"` {
+		t.Errorf("unexpected module: %+v", m)
+	}
+
+	expectedCalls := []string{
+		"GET confidence-resolver-module-cdn.spotifycdn.com/modules/" + hex.EncodeToString(sum[:]) + "/test_module.wasm.enc",
+		"GET resolver.confidence.dev/modules/" + hex.EncodeToString(sum[:]) + "/test_module.wasm.enc",
+		"GET storage.googleapis.com" + expectedPath,
+	}
+	if strings.Join(calls, "; ") != strings.Join(expectedCalls, "; ") {
+		t.Errorf("calls: %v, want %v", calls, expectedCalls)
+	}
+}
+
+func TestFallbackOn304(t *testing.T) {
+	key := newKey(t)
+	sum := sha256.Sum256([]byte(secret))
+	expectedPath := "/confidence-per-client-modules/modules/" + hex.EncodeToString(sum[:]) + "/test_module.wasm.enc"
+	gcsURL := "https://storage.googleapis.com" + expectedPath + "?X-Goog-Signature=test"
+
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Host {
+		case "confidence-resolver-module-cdn.spotifycdn.com":
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader("CDN down"))}, nil
+		case "resolver.confidence.dev":
+			resp := &http.Response{
+				StatusCode: http.StatusTemporaryRedirect,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("")),
+			}
+			resp.Header.Set("Location", gcsURL)
+			return resp, nil
+		case "storage.googleapis.com":
+			if r.Header.Get("If-None-Match") != `"v1"` {
+				t.Errorf("expected If-None-Match header in GCS request: %s", r.Header.Get("If-None-Match"))
+			}
+			return &http.Response{
+				StatusCode: http.StatusNotModified,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("")),
+			}, nil
+		default:
+			t.Fatalf("unexpected host: %s", r.URL.Host)
+			return nil, nil
+		}
+	})}
+
+	f, err := NewFetcher(secret, key, testProfile, "", "", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Accept(`"v1"`)
+
+	_, err = f.Fetch(context.Background())
+	if !errors.Is(err, ErrNotModified) {
+		t.Fatalf("Fetch: got %v, want ErrNotModified", err)
+	}
+}
+
+func TestFallbackRejectsInvalidRedirect(t *testing.T) {
+	key := newKey(t)
+	sum := sha256.Sum256([]byte(secret))
+
+	badTargets := []string{
+		"http://storage.googleapis.com/confidence-per-client-modules/modules/" + hex.EncodeToString(sum[:]) + "/test_module.wasm.enc",
+		"https://evil.com/confidence-per-client-modules/modules/" + hex.EncodeToString(sum[:]) + "/test_module.wasm.enc",
+		"https://storage.googleapis.com/other-bucket/modules/" + hex.EncodeToString(sum[:]) + "/test_module.wasm.enc",
+	}
+
+	for _, badLoc := range badTargets {
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Host {
+			case "confidence-resolver-module-cdn.spotifycdn.com":
+				return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader("error"))}, nil
+			case "resolver.confidence.dev":
+				resp := &http.Response{
+					StatusCode: http.StatusTemporaryRedirect,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader("")),
+				}
+				resp.Header.Set("Location", badLoc)
+				return resp, nil
+			default:
+				t.Fatalf("unexpected request to: %s", r.URL.Host)
+				return nil, nil
+			}
+		})}
+
+		f, err := NewFetcher(secret, key, testProfile, "", "", client)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = f.Fetch(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "invalid redirect target") {
+			t.Errorf("expected invalid redirect target error for %s, got %v", badLoc, err)
+		}
+	}
+}
+
+func TestFallbackSkippedOnCustomBaseURL(t *testing.T) {
+	key := newKey(t)
+	fallbackCalled := false
+
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "resolver.confidence.dev" {
+			fallbackCalled = true
+		}
+		return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader("error"))}, nil
+	})}
+
+	f, err := NewFetcher(secret, key, testProfile, "https://my-custom-cdn.example.com", "", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = f.Fetch(context.Background())
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if fallbackCalled {
+		t.Error("fallback should not be called when using custom baseURL")
+	}
+}
+
+func TestFallbackSkippedOnPrimary404(t *testing.T) {
+	key := newKey(t)
+	fallbackCalled := false
+	registered := false
+
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "resolver.confidence.dev" && r.Method == http.MethodGet {
+			fallbackCalled = true
+		}
+		if r.URL.Host == "resolver.confidence.dev" && r.Method == http.MethodPost {
+			registered = true
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("not found"))}, nil
+	})}
+
+	f, err := NewFetcher(secret, key, testProfile, "", "", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = f.Fetch(context.Background())
+	if !errors.Is(err, ErrNotPublished) {
+		t.Errorf("expected ErrNotPublished, got %v", err)
+	}
+	if !registered {
+		t.Error("expected registration on 404")
+	}
+	if fallbackCalled {
+		t.Error("fallback should not be called on primary 404")
+	}
+}
+
+func TestFallbackOnPrimaryTimeout(t *testing.T) {
+	key := newKey(t)
+	artifact := encrypt(t, key, &wasmpb.ClientModule{Module: []byte("wasm-timeout"), LogToken: "jwt-timeout"})
+	sum := sha256.Sum256([]byte(secret))
+	path := "/modules/" + hex.EncodeToString(sum[:]) + "/test_module.wasm.enc"
+	expectedPath := "/confidence-per-client-modules" + path
+	gcsURL := "https://storage.googleapis.com" + expectedPath + "?sig=123"
+
+	var calls []string
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.Host)
+		switch r.URL.Host {
+		case "confidence-resolver-module-cdn.spotifycdn.com":
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		case "resolver.confidence.dev":
+			resp := &http.Response{
+				StatusCode: http.StatusTemporaryRedirect,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader("")),
+			}
+			resp.Header.Set("Location", gcsURL)
+			return resp, nil
+		case "storage.googleapis.com":
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(bytes.NewReader(artifact)),
+			}
+			resp.Header.Set("ETag", `"v-timeout"`)
+			return resp, nil
+		default:
+			t.Fatalf("unexpected request to: %s", r.URL.Host)
+			return nil, nil
+		}
+	})}
+
+	f, err := NewFetcher(secret, key, testProfile, "", "", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	m, err := f.Fetch(ctx)
+	if err != nil {
+		t.Fatalf("Fetch: unexpected error: %v", err)
+	}
+	if string(m.Wasm) != "wasm-timeout" || m.LogToken != "jwt-timeout" || m.ETag != `"v-timeout"` {
+		t.Errorf("Fetch: got module %+v, want timeout fallback artifact", m)
+	}
+	if len(calls) != 3 {
+		t.Errorf("expected 3 calls, got %v", calls)
+	}
+}
+
+func TestFallbackHonorsCancellation(t *testing.T) {
+	key := newKey(t)
+	fallbackCalled := false
+
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "resolver.confidence.dev" {
+			fallbackCalled = true
+		}
+		return &http.Response{StatusCode: http.StatusInternalServerError, Body: io.NopCloser(strings.NewReader("error"))}, nil
+	})}
+
+	f, err := NewFetcher(secret, key, testProfile, "", "", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // cancel immediately
+
+	_, err = f.Fetch(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if fallbackCalled {
+		t.Error("fallback should not be called when context is canceled")
 	}
 }

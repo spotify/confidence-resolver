@@ -229,3 +229,199 @@ def test_parse_key():
         with pytest.raises(ValueError) as e:
             parse_key(bad)
         assert bad == "" or bad not in str(e.value)
+
+
+def test_fallback_on_transient_error():
+    key = os.urandom(32)
+    artifact = encrypt(key, b"wasm-py-fallback", "jwt-py-fallback")
+    digest = hashlib.sha256(SECRET.encode()).hexdigest()
+    expected_path = (
+        f"/confidence-per-client-modules/modules/{digest}/openfeature_st_1.wasm.enc"
+    )
+    gcs_url = f"https://storage.googleapis.com{expected_path}?sig=123"
+
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(f"{req.method} {req.url.host}{req.url.path}")
+        if req.url.host == "confidence-resolver-module-cdn.spotifycdn.com":
+            return httpx.Response(500)
+        if req.url.host == "resolver.confidence.dev":
+            return httpx.Response(307, headers={"Location": gcs_url})
+        if req.url.host == "storage.googleapis.com":
+            return httpx.Response(200, content=artifact, headers={"ETag": '"v-py"'})
+        return httpx.Response(404)
+
+    f = Fetcher(
+        SECRET,
+        key,
+        PROFILE,
+        httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    m = f.fetch()
+    assert m.wasm == b"wasm-py-fallback"
+    assert m.log_token == "jwt-py-fallback"
+    assert m.etag == '"v-py"'
+    assert len(calls) == 3
+
+
+def test_fallback_on_304():
+    key = os.urandom(32)
+    digest = hashlib.sha256(SECRET.encode()).hexdigest()
+    expected_path = (
+        f"/confidence-per-client-modules/modules/{digest}/openfeature_st_1.wasm.enc"
+    )
+    gcs_url = f"https://storage.googleapis.com{expected_path}?sig=123"
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "confidence-resolver-module-cdn.spotifycdn.com":
+            return httpx.Response(503)
+        if req.url.host == "resolver.confidence.dev":
+            return httpx.Response(307, headers={"Location": gcs_url})
+        if req.url.host == "storage.googleapis.com":
+            return httpx.Response(304)
+        return httpx.Response(404)
+
+    f = Fetcher(
+        SECRET,
+        key,
+        PROFILE,
+        httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    f.accept('"v1"')
+    with pytest.raises(NotModifiedError):
+        f.fetch()
+
+
+def test_fallback_rejects_invalid_redirect():
+    key = os.urandom(32)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "confidence-resolver-module-cdn.spotifycdn.com":
+            return httpx.Response(502)
+        if req.url.host == "resolver.confidence.dev":
+            return httpx.Response(
+                307, headers={"Location": "https://evil.com/malicious"}
+            )
+        return httpx.Response(404)
+
+    f = Fetcher(
+        SECRET,
+        key,
+        PROFILE,
+        httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(RetryableError) as exc_info:
+        f.fetch()
+    assert "invalid redirect target" in str(exc_info.value)
+
+
+def test_fallback_skipped_on_custom_base_url():
+    key = os.urandom(32)
+    fallback_called = False
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal fallback_called
+        if req.url.host == "resolver.confidence.dev":
+            fallback_called = True
+        return httpx.Response(500)
+
+    f = Fetcher(
+        SECRET,
+        key,
+        PROFILE,
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        base_url="https://custom-cdn.example.com",
+    )
+    with pytest.raises(RetryableError):
+        f.fetch()
+    assert not fallback_called
+
+
+def test_fallback_skipped_on_primary_404():
+    key = os.urandom(32)
+    fallback_called = False
+    registered = False
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        nonlocal fallback_called, registered
+        if req.url.host == "resolver.confidence.dev" and req.method == "GET":
+            fallback_called = True
+        if req.url.host == "resolver.confidence.dev" and req.method == "POST":
+            registered = True
+            return httpx.Response(200)
+        return httpx.Response(404)
+
+    f = Fetcher(
+        SECRET,
+        key,
+        PROFILE,
+        httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(NotPublishedError):
+        f.fetch()
+    assert registered
+    assert not fallback_called
+
+
+def test_fallback_on_primary_timeout():
+    key = os.urandom(32)
+    artifact = encrypt(key, b"wasm-timeout-fallback", "jwt-timeout-fallback")
+    digest = hashlib.sha256(SECRET.encode()).hexdigest()
+    expected_path = (
+        f"/confidence-per-client-modules/modules/{digest}/openfeature_st_1.wasm.enc"
+    )
+    gcs_url = f"https://storage.googleapis.com{expected_path}?sig=123"
+
+    calls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.host)
+        if req.url.host == "confidence-resolver-module-cdn.spotifycdn.com":
+            raise httpx.ReadTimeout("primary read timed out")
+        if req.url.host == "resolver.confidence.dev":
+            return httpx.Response(307, headers={"Location": gcs_url})
+        if req.url.host == "storage.googleapis.com":
+            return httpx.Response(
+                200, content=artifact, headers={"ETag": '"v-timeout"'}
+            )
+        return httpx.Response(404)
+
+    f = Fetcher(
+        SECRET,
+        key,
+        PROFILE,
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timeout=1.0,
+    )
+    m = f.fetch()
+    assert m.wasm == b"wasm-timeout-fallback"
+    assert m.log_token == "jwt-timeout-fallback"
+    assert m.etag == '"v-timeout"'
+    assert calls == [
+        "confidence-resolver-module-cdn.spotifycdn.com",
+        "resolver.confidence.dev",
+        "storage.googleapis.com",
+    ]
+
+
+def test_overall_poll_budget_enforced_when_fallback_route_times_out():
+    key = os.urandom(32)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "confidence-resolver-module-cdn.spotifycdn.com":
+            raise httpx.ReadTimeout("primary timed out")
+        if req.url.host == "resolver.confidence.dev":
+            raise httpx.ReadTimeout("fallback route timed out")
+        return httpx.Response(404)
+
+    f = Fetcher(
+        SECRET,
+        key,
+        PROFILE,
+        httpx.Client(transport=httpx.MockTransport(handler)),
+        timeout=0.2,
+    )
+    with pytest.raises(RetryableError) as exc_info:
+        f.fetch()
+    assert "fallback route" in str(exc_info.value)

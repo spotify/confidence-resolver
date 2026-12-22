@@ -155,4 +155,184 @@ describe('Fetcher', () => {
     const error = await failure((await create(fetch, { timeoutMs: 10 })).fetch());
     expect(error.name).toBe('TimeoutError');
   });
+
+  it('falls back on primary 500, follows 307 redirect to GCS, and decrypts module', async () => {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(SECRET)));
+    const hash = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+    const expectedPath = `/confidence-per-client-modules/modules/${hash}/openfeature_st_1.wasm.enc`;
+    const gcsUrl = `https://storage.googleapis.com${expectedPath}?sig=123`;
+
+    const calls: string[] = [];
+    const mockFetch = async (url: string | URL | Request, init?: RequestInit) => {
+      const urlStr = url.toString();
+      calls.push(urlStr);
+      if (urlStr.includes('confidence-resolver-module-cdn.spotifycdn.com')) {
+        return new Response(null, { status: 500 });
+      }
+      if (urlStr.includes('resolver.confidence.dev/modules/')) {
+        return new Response(null, { status: 307, headers: { Location: gcsUrl } });
+      }
+      if (urlStr.includes('storage.googleapis.com')) {
+        return new Response(await seal(WASM, 'log-token-fallback'), {
+          status: 200,
+          headers: { ETag: '"v-fallback"' },
+        });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const fetcher = await Fetcher.create({
+      clientSecret: SECRET,
+      encryptionKey: KEY,
+      fetch: mockFetch as unknown as typeof fetch,
+    });
+
+    const module = await fetcher.fetch();
+    expect(module.logToken).toBe('log-token-fallback');
+    expect(module.etag).toBe('"v-fallback"');
+    expect(calls.length).toBe(3);
+  });
+
+  it('handles 304 on fallback GCS request', async () => {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(SECRET)));
+    const hash = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+    const expectedPath = `/confidence-per-client-modules/modules/${hash}/openfeature_st_1.wasm.enc`;
+    const gcsUrl = `https://storage.googleapis.com${expectedPath}?sig=123`;
+
+    const mockFetch = async (url: string | URL | Request) => {
+      const urlStr = url.toString();
+      if (urlStr.includes('confidence-resolver-module-cdn.spotifycdn.com')) {
+        return new Response(null, { status: 503 });
+      }
+      if (urlStr.includes('resolver.confidence.dev/modules/')) {
+        return new Response(null, { status: 307, headers: { Location: gcsUrl } });
+      }
+      if (urlStr.includes('storage.googleapis.com')) {
+        return new Response(null, { status: 304 });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const fetcher = await Fetcher.create({
+      clientSecret: SECRET,
+      encryptionKey: KEY,
+      fetch: mockFetch as unknown as typeof fetch,
+    });
+    fetcher.accept('"v1"');
+
+    await expect(fetcher.fetch()).rejects.toBeInstanceOf(NotModified);
+  });
+
+  it('rejects invalid redirect target in fallback', async () => {
+    const mockFetch = async (url: string | URL | Request) => {
+      const urlStr = url.toString();
+      if (urlStr.includes('confidence-resolver-module-cdn.spotifycdn.com')) {
+        return new Response(null, { status: 502 });
+      }
+      if (urlStr.includes('resolver.confidence.dev/modules/')) {
+        return new Response(null, { status: 307, headers: { Location: 'https://evil.com/malicious' } });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const fetcher = await Fetcher.create({
+      clientSecret: SECRET,
+      encryptionKey: KEY,
+      fetch: mockFetch as unknown as typeof fetch,
+    });
+
+    await expect(fetcher.fetch()).rejects.toThrow('invalid redirect target');
+  });
+
+  it('does not invoke fallback when custom cdnUrl is configured', async () => {
+    let fallbackCalled = false;
+    const mockFetch = async (url: string | URL | Request) => {
+      const urlStr = url.toString();
+      if (urlStr.includes('resolver.confidence.dev/modules/')) {
+        fallbackCalled = true;
+      }
+      return new Response(null, { status: 500 });
+    };
+
+    const fetcher = await Fetcher.create({
+      clientSecret: SECRET,
+      encryptionKey: KEY,
+      cdnUrl: 'https://custom-cdn.example.com',
+      fetch: mockFetch as unknown as typeof fetch,
+    });
+
+    await expect(fetcher.fetch()).rejects.toThrow('module CDN: HTTP 500');
+    expect(fallbackCalled).toBe(false);
+  });
+
+  it('falls back when primary hangs and times out', async () => {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(SECRET)));
+    const hash = Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+    const expectedPath = `/confidence-per-client-modules/modules/${hash}/openfeature_st_1.wasm.enc`;
+    const sealed = await seal(new Uint8Array([1, 2, 3]), 'jwt-js-timeout');
+    let fallbackRouteCalled = false;
+    let gcsCalled = false;
+
+    const mockFetch = async (url: string | URL | Request, init?: RequestInit) => {
+      const urlStr = url.toString();
+      if (urlStr.includes('spotifycdn.com')) {
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        });
+      }
+      if (urlStr.includes('resolver.confidence.dev/modules/')) {
+        fallbackRouteCalled = true;
+        return new Response(null, {
+          status: 307,
+          headers: {
+            Location: `https://storage.googleapis.com${expectedPath}?sig=1`,
+          },
+        });
+      }
+      if (urlStr.includes('storage.googleapis.com')) {
+        gcsCalled = true;
+        return new Response(sealed, {
+          status: 200,
+          headers: { ETag: '"v-timeout"' },
+        });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const fetcher = await Fetcher.create({
+      clientSecret: SECRET,
+      encryptionKey: KEY,
+      timeoutMs: 100,
+      fetch: mockFetch as unknown as typeof fetch,
+    });
+
+    const module = await fetcher.fetch();
+    expect(module.logToken).toBe('jwt-js-timeout');
+    expect(module.etag).toBe('"v-timeout"');
+    expect(fallbackRouteCalled).toBe(true);
+    expect(gcsCalled).toBe(true);
+  });
+
+  it('honors caller cancellation without invoking fallback', async () => {
+    let fallbackCalled = false;
+    const controller = new AbortController();
+
+    const mockFetch = async (url: string | URL | Request) => {
+      const urlStr = url.toString();
+      if (urlStr.includes('resolver.confidence.dev/modules/')) {
+        fallbackCalled = true;
+      }
+      return new Response(null, { status: 500 });
+    };
+
+    const fetcher = await Fetcher.create({
+      clientSecret: SECRET,
+      encryptionKey: KEY,
+      fetch: mockFetch as unknown as typeof fetch,
+    });
+
+    controller.abort(new Error('user cancelled'));
+    await expect(fetcher.fetch(controller.signal)).rejects.toThrow('user cancelled');
+    expect(fallbackCalled).toBe(false);
+  });
 });

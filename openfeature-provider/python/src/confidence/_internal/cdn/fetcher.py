@@ -3,7 +3,9 @@
 import hashlib
 import json
 import threading
+import time
 from dataclasses import dataclass, field
+from typing import Optional
 
 import httpx
 from cryptography.exceptions import InvalidTag
@@ -12,6 +14,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from confidence.proto.confidence.flags.wasm.v1 import client_module_pb2
 
 DEFAULT_BASE_URL = "https://confidence-resolver-module-cdn.spotifycdn.com"
+DEFAULT_FALLBACK_BASE_URL = "https://resolver.confidence.dev"
 DEFAULT_REGISTRATION_URL = "https://resolver.confidence.dev/v1/profile:register"
 FETCH_TIMEOUT = 30.0
 REGISTRATION_TIMEOUT = 10.0
@@ -69,8 +72,13 @@ class Fetcher:
         timeout: float = FETCH_TIMEOUT,
     ) -> None:
         digest = hashlib.sha256(client_secret.encode()).hexdigest()
+        self._path = f"/modules/{digest}/{profile.lower()}.wasm.enc"
+        is_default_cdn = base_url is None or base_url.rstrip("/") == DEFAULT_BASE_URL
         base = (base_url or DEFAULT_BASE_URL).rstrip("/")
-        self._url = f"{base}/modules/{digest}/{profile.lower()}.wasm.enc"
+        self._url = f"{base}{self._path}"
+        self._fallback_url = (
+            f"{DEFAULT_FALLBACK_BASE_URL}{self._path}" if is_default_cdn else None
+        )
         self._aead = AESGCM(key)
         self._client = client
         self._client_secret = client_secret
@@ -81,34 +89,118 @@ class Fetcher:
         self._etag = ""
         self._registered = False
 
-    def fetch(self) -> Module:
+    def fetch(self, timeout: Optional[float] = None) -> Module:
         """Downloads and decrypts the module.
 
         Raises NotModifiedError when it matches the last accepted ETag. Call accept() once the
         module is installed, so a module that fails to install is fetched again.
         """
+        budget = self._timeout if timeout is None else timeout
+        deadline = time.monotonic() + budget
+        fallback_url = self._fallback_url
+        primary_timeout = max(0.001, budget / 2.0) if fallback_url else budget
+
         with self._lock:
-            headers = {"If-None-Match": self._etag} if self._etag else {}
             try:
-                resp = self._client.get(
-                    self._url,
-                    headers=headers,
-                    timeout=self._timeout,
-                    follow_redirects=False,
-                )
-            except httpx.HTTPError as e:
-                raise RetryableError(f"module CDN: {type(e).__name__}") from None
-            status = resp.status_code
-            if status == 404:
-                self._on_missing()
-            if status == 304:
-                raise NotModifiedError()
-            if status in (408, 429) or status >= 500:
-                raise RetryableError(f"module CDN: HTTP {status}")
-            if status != 200:
-                raise TerminalError(f"module CDN: HTTP {status}")
-            cm = self._decrypt(resp.content)
-            return Module(cm.module, cm.log_token, resp.headers.get("ETag", ""))
+                return self._fetch_primary(timeout=primary_timeout)
+            except (NotModifiedError, NotPublishedError, TerminalError):
+                raise
+            except RetryableError:
+                if not fallback_url:
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise RetryableError("module CDN: poll budget exceeded") from None
+                return self._fetch_fallback(fallback_url, deadline=deadline)
+
+    def _fetch_primary(self, timeout: float) -> Module:
+        headers = {"If-None-Match": self._etag} if self._etag else {}
+        try:
+            resp = self._client.get(
+                self._url,
+                headers=headers,
+                timeout=timeout,
+                follow_redirects=False,
+            )
+        except httpx.HTTPError as e:
+            raise RetryableError(f"module CDN: {type(e).__name__}") from None
+        status = resp.status_code
+        if status == 404:
+            self._on_missing()
+        if status == 304:
+            raise NotModifiedError()
+        if status in (408, 429) or status >= 500:
+            raise RetryableError(f"module CDN: HTTP {status}")
+        if status != 200:
+            raise TerminalError(f"module CDN: HTTP {status}")
+        cm = self._decrypt(resp.content)
+        return Module(cm.module, cm.log_token, resp.headers.get("ETag", ""))
+
+    def _fetch_fallback(self, fallback_url: str, deadline: float) -> Module:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RetryableError(
+                "module fallback: poll budget exceeded before route request"
+            )
+
+        headers = {"If-None-Match": self._etag} if self._etag else {}
+        try:
+            resp = self._client.get(
+                fallback_url,
+                headers=headers,
+                timeout=remaining,
+                follow_redirects=False,
+            )
+        except httpx.HTTPError as e:
+            raise RetryableError(f"module fallback route: {type(e).__name__}") from None
+
+        if resp.status_code != 307:
+            raise RetryableError(f"module fallback route: HTTP {resp.status_code}")
+
+        location = resp.headers.get("Location")
+        if not location:
+            raise RetryableError("module fallback: missing Location header")
+
+        try:
+            parsed = httpx.URL(location)
+        except Exception:
+            raise RetryableError("module fallback: invalid redirect location") from None
+
+        expected_path = f"/confidence-per-client-modules{self._path}"
+        if (
+            parsed.scheme != "https"
+            or parsed.host != "storage.googleapis.com"
+            or parsed.path != expected_path
+        ):
+            raise RetryableError("module fallback: invalid redirect target")
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RetryableError(
+                "module fallback: poll budget exceeded before storage request"
+            )
+
+        try:
+            gcs_resp = self._client.get(
+                location,
+                headers=headers,
+                timeout=remaining,
+                follow_redirects=False,
+            )
+        except httpx.HTTPError as e:
+            raise RetryableError(
+                f"module fallback storage: {type(e).__name__}"
+            ) from None
+
+        if gcs_resp.status_code == 304:
+            raise NotModifiedError()
+        if gcs_resp.status_code != 200:
+            raise RetryableError(
+                f"module fallback storage: HTTP {gcs_resp.status_code}"
+            )
+
+        cm = self._decrypt(gcs_resp.content)
+        return Module(cm.module, cm.log_token, gcs_resp.headers.get("ETag", ""))
 
     def accept(self, etag: str) -> None:
         """Records etag as installed. Later fetches are conditional on it."""
