@@ -107,6 +107,9 @@ func NewProvider(ctx context.Context, config ProviderConfig) (*LocalResolverProv
 	tlsCreds := credentials.NewTLS(nil)
 	baseOpts := []grpc.DialOption{
 		grpc.WithTransportCredentials(tlsCreds),
+		// Retry transient Edge failures (UNAVAILABLE) in the gRPC stack, so a blip
+		// does not push the batch to the Cloudflare fallback.
+		grpc.WithDefaultServiceConfig(RetryServiceConfig),
 	}
 
 	target, opts := hooks.ModifyGRPCDial(confidenceDomain, baseOpts)
@@ -126,6 +129,7 @@ func NewProvider(ctx context.Context, config ProviderConfig) (*LocalResolverProv
 	flagLogger := fl.NewMultiDestinationFlagLogger(
 		flagLoggerService,
 		config.ClientSecret,
+		&http.Client{Transport: transport, Timeout: 30 * time.Second},
 		stateProvider.GetAccountID,
 		logger,
 	)

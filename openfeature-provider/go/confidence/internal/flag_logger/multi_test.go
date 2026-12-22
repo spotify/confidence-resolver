@@ -26,6 +26,7 @@ func TestMultiDestinationFlagLogger_EdgeFirst(t *testing.T) {
 	logger := NewMultiDestinationFlagLogger(
 		mockStub,
 		"test-secret",
+		nil,
 		func() string { return "test-account" },
 		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	)
@@ -116,6 +117,7 @@ func TestMultiDestinationFlagLogger_SkipsEmptyRequest(t *testing.T) {
 	logger := NewMultiDestinationFlagLogger(
 		mockStub,
 		"test-secret",
+		nil,
 		func() string { return "test-account" },
 		slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)),
 	)

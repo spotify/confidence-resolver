@@ -66,6 +66,9 @@ const RETRY_BASE_DELAY: Duration = Duration::from_millis(500);
 /// Multiplier applied to the delay after each failed attempt.
 const RETRY_BACKOFF_MULTIPLIER: u32 = 2;
 
+/// Upper bound on a server-requested `Retry-After` we are willing to sleep.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(5);
+
 /// Jitter factor applied to retry delays (±10%).
 const RETRY_JITTER: f64 = 0.1;
 
@@ -94,6 +97,10 @@ pub struct LogSender {
     client: ClientWithMiddleware,
     client_secret: String,
     account_id: Arc<RwLock<Option<String>>>,
+    /// CDN-advertised destinations, kept for metadata. The delivery policy is
+    /// fixed (Edge first, then Cloudflare) and does not consult them.
+    #[allow(dead_code)]
+    destinations: Arc<RwLock<Vec<LogDestination>>>,
 }
 
 impl LogSender {
@@ -101,11 +108,13 @@ impl LogSender {
         client: ClientWithMiddleware,
         client_secret: String,
         account_id: Arc<RwLock<Option<String>>>,
+        destinations: Arc<RwLock<Vec<LogDestination>>>,
     ) -> Self {
         Self {
             client,
             client_secret,
             account_id,
+            destinations,
         }
     }
 
@@ -192,12 +201,16 @@ impl LogSender {
                 Ok(response) if is_retryable_status(response.status()) => {
                     let status = response.status();
                     if attempt < MAX_ATTEMPTS {
+                        // A server-requested backoff is capped: the flush shares
+                        // its task with state polling, so a huge Retry-After
+                        // would pause flag refreshes for its whole duration.
                         let server_delay = parse_retry_after(
                             response
                                 .headers()
                                 .get("retry-after")
                                 .and_then(|v| v.to_str().ok()),
-                        );
+                        )
+                        .map(|delay| delay.min(MAX_RETRY_AFTER));
                         let sleep_dur = server_delay.unwrap_or_else(|| apply_jitter(delay));
                         tracing::debug!(
                             "Flag log send attempt {}/{} to {:?} failed with {}, retrying in {:?}",
@@ -296,10 +309,11 @@ impl LogManager {
         client_secret: String,
         sdk: Sdk,
         account_id: Arc<RwLock<Option<String>>>,
+        destinations: Arc<RwLock<Vec<LogDestination>>>,
         init_labels: BTreeMap<String, String>,
     ) -> Self {
         Self {
-            sender: LogSender::new(client, client_secret, account_id),
+            sender: LogSender::new(client, client_secret, account_id, destinations),
             sdk,
             init_labels,
             init_state: InitTelemetryState::new(),
@@ -379,6 +393,7 @@ mod tests {
             client,
             client_secret: "test-secret".to_string(),
             account_id: Arc::new(RwLock::new(None)),
+            destinations: Arc::new(RwLock::new(vec![LogDestination::Edge])),
         }
     }
 

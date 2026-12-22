@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,6 +16,9 @@ import (
 
 // logSender is a synchronous function that sends flag logs to a single destination.
 type logSender func(ctx context.Context, request *resolverv1.WriteFlagLogsRequest) error
+
+// destinationTimeout bounds one destination's delivery attempts.
+const destinationTimeout = 30 * time.Second
 
 // MultiDestinationFlagLogger routes flag logs with a fixed delivery policy: Spotify Edge
 // first (primary), the Cloudflare ingestor as fallback on error. The order does not depend
@@ -38,10 +42,11 @@ type MultiDestinationFlagLogger struct {
 func NewMultiDestinationFlagLogger(
 	grpcStub resolverv1.InternalFlagLoggerServiceClient,
 	clientSecret string,
+	httpClient *http.Client,
 	accountID func() string,
 	logger *slog.Logger,
 ) *MultiDestinationFlagLogger {
-	httpS := newHttpSender(clientSecret, accountID, nil)
+	httpS := newHttpSender(clientSecret, accountID, httpClient)
 
 	senders := map[admin.LogDestination]logSender{
 		admin.LogDestination_LOG_DESTINATION_SPOTIFY_EDGE: makeGrpcSender(grpcStub, clientSecret),
@@ -86,9 +91,6 @@ func (m *MultiDestinationFlagLogger) Write(request *resolverv1.WriteFlagLogsRequ
 	go func() {
 		defer m.wg.Done()
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-
 		dests := m.resolveDestinations()
 		var lastErr error
 
@@ -99,7 +101,12 @@ func (m *MultiDestinationFlagLogger) Write(request *resolverv1.WriteFlagLogsRequ
 				continue
 			}
 
-			if err := sender(ctx, request); err != nil {
+			// Each destination gets its own budget: a primary that runs out its
+			// clock must not hand the fallback an already-expired context.
+			ctx, cancel := context.WithTimeout(context.Background(), destinationTimeout)
+			err := sender(ctx, request)
+			cancel()
+			if err != nil {
 				label := "primary"
 				if i > 0 {
 					label = "fallback"

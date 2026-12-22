@@ -495,7 +495,9 @@ class MultiDestinationFlagLogger:
             raise _RetryableIngestError(
                 f"Cloudflare ingest returned HTTP {response.status_code}"
             )
-        if response.status_code >= 400:
+        if not response.is_success:
+            # 3xx included: the default client does not follow redirects, so a
+            # redirect answer means the batch was not accepted.
             raise RuntimeError(
                 f"Cloudflare ingest returned HTTP {response.status_code}"
             )

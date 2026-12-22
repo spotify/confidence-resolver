@@ -760,6 +760,27 @@ class TestMultiDestinationFlagLoggerEdgeFirst:
             logger.shutdown()
             patcher.stop()
 
+    def test_redirect_from_cloudflare_is_not_a_delivery(self) -> None:
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return httpx.Response(307)
+
+        logger, patcher, _stub = self._logger(
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            [grpc.RpcError("edge down")],
+            [LOG_DESTINATION_SPOTIFY_EDGE, LOG_DESTINATION_CLOUDFLARE],
+        )
+        try:
+            with patch("confidence.flag_logger.INGEST_BASE_BACKOFF_SECONDS", 0.001):
+                future = logger.write(self._request())
+                assert future.result(10) is False
+            assert len(calls) == 1  # a redirect is a rejection, not a retryable failure
+        finally:
+            logger.shutdown()
+            patcher.stop()
+
     def test_both_destinations_fail_counts_once(self) -> None:
         calls: list[httpx.Request] = []
 
