@@ -160,6 +160,10 @@ describe('Shipper', () => {
       expect(fallbackCalls).toHaveLength(3);
       expect(shipper.failedBatches()).toBe(1);
       expect(failures).toHaveLength(1);
+      // Both destinations' reasons are kept: the primary's is not hidden behind the fallback's.
+      const causes = (failures[0] as AggregateError).errors.map(e => String(e));
+      expect(causes).toHaveLength(2);
+      expect(causes.every(cause => cause.includes('HTTP 503'))).toBe(true);
     });
   });
 
@@ -179,7 +183,7 @@ describe('Shipper', () => {
     const { shipper, calls, failures } = newShipper([new Response(null, { status: 401 })]);
     await shipper.send(new Uint8Array([1]), 't');
     expect(calls).toHaveLength(1);
-    expect(String((failures[0] as Error).cause)).toMatch(/HTTP 401/);
+    expect(String((failures[0] as AggregateError).errors[0])).toMatch(/HTTP 401/);
   });
 
   it('drops and reports batches beyond maxPending without blocking', async () => {

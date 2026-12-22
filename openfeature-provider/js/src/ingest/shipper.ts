@@ -110,12 +110,15 @@ export class Shipper {
   }
 
   private async deliver(batch: Uint8Array, logToken: string): Promise<void> {
-    let last: unknown;
+    const causes: unknown[] = [];
     for (const target of this.targets(batch, logToken)) {
-      last = await this.deliverTarget(target);
-      if (last === undefined) return; // some destination accepted it
+      const error = await this.deliverTarget(target);
+      if (error === undefined) return; // some destination accepted it
+      causes.push(error);
     }
-    throw new Error(`flag-log delivery of ${batch.length} bytes failed; dropping it`, { cause: last });
+    // Every destination failed: keep each one's reason, so a primary rejection
+    // is not hidden behind the fallback's.
+    throw new AggregateError(causes, `flag-log delivery of ${batch.length} bytes failed; dropping it`);
   }
 
   /** The primary ingestion endpoint, then — when configured — the Cloudflare ingestor. */
