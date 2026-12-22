@@ -1411,7 +1411,7 @@ dependencies = [
 
 [[package]]
 name = "openfeature-provider-js"
-version = "0.25.1"
+version = "0.25.2"
 dependencies = [
  "rust-guest",
 ]
