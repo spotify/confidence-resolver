@@ -176,6 +176,42 @@ match details {
 }
 ```
 
+### Resolving with a default value
+
+The OpenFeature Rust provider trait takes no default value yet, so through the client a
+flag that resolves without a variant is returned as `Err`, the same as a failure.
+
+`ConfidenceProvider` has `resolve_*_value` methods of its own that take the flag key, a
+default value and the evaluation context, as the OpenFeature specification defines
+provider resolution. Call them on a provider you hold yourself.
+
+```rust
+let mut provider = ConfidenceProvider::new(options)?;
+provider.init().await?;
+
+match provider
+    .resolve_bool_value("my-flag.enabled", false, &context)
+    .await
+{
+    Ok(details) => println!("Value: {} Reason: {:?}", details.value, details.reason),
+    Err(e) => eprintln!("Flag evaluation error: {:?}", e),
+}
+```
+
+These methods share their names with the `FeatureProvider` trait methods. To call a trait
+method on a `ConfidenceProvider` directly, name the trait:
+`FeatureProvider::resolve_bool_value(&provider, "my-flag.enabled", &context)`.
+
+| Outcome | Result |
+|---------|--------|
+| A rule matched | `Ok` with the flag value, the variant and reason `TargetingMatch` |
+| No targeting rule matched | `Ok` with the default value and reason `Default` |
+| The property is null in the assigned variant | `Ok` with the default value, the variant and reason `TargetingMatch` |
+| The flag or the path does not exist | `Err` with `FlagNotFound` |
+| The value has another type | `Err` with `TypeMismatch` |
+| The provider is not ready | `Err` with `ProviderNotReady` |
+| Any other failure | `Err` with `General` |
+
 ## Configuration
 
 ### ProviderOptions
