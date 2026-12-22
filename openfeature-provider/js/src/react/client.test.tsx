@@ -194,6 +194,40 @@ describe('useFlag', () => {
       expect(mockApply).toHaveBeenCalledTimes(1);
     });
 
+    describe('when the bundle changes while the provider stays mounted', () => {
+      const flags: FlagBundle['flags'] = {
+        'my-flag': { value: { value: true }, reason: 'MATCH', variant: 'x', shouldApply: true },
+      };
+      const renderWithBundle = (initial: FlagBundle) => {
+        let current = initial;
+        const view = renderHook(() => useFlag('my-flag.value', false), {
+          wrapper: ({ children }) => (
+            <ConfidenceClientProvider bundle={current} apply={mockApply}>
+              {children}
+            </ConfidenceClientProvider>
+          ),
+        });
+        return (next: FlagBundle) => {
+          current = next;
+          view.rerender();
+        };
+      };
+
+      it('applies again for a new resolve (new resolveId)', () => {
+        const setBundle = renderWithBundle({ ...createTestBundle(flags), resolveId: 'resolve-1' });
+        setBundle({ ...createTestBundle(flags), resolveId: 'resolve-2', resolveToken: 'token-2' });
+
+        expect(mockApply).toHaveBeenCalledTimes(2);
+      });
+
+      it('does not apply again for a new bundle object from the same resolve', () => {
+        const setBundle = renderWithBundle({ ...createTestBundle(flags), resolveId: 'resolve-1' });
+        setBundle({ ...createTestBundle(flags), resolveId: 'resolve-1' });
+
+        expect(mockApply).toHaveBeenCalledTimes(1);
+      });
+    });
+
     it('works with complex object values', () => {
       const bundle = createTestBundle({
         'config-flag': {
