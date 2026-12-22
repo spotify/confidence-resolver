@@ -6,10 +6,10 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -65,10 +65,10 @@ public final class LogShipper {
   }
 
   /**
-   * Creates a shipper. A non-empty {@code clientSecret} enables the Cloudflare ingestor fallback:
-   * a batch the primary endpoint gives up on is re-wrapped with the account id taken from the log
-   * token's signed {@code sub} claim and retried there. {@code fallbackBaseUrl} is a test
-   * override; empty uses the production host.
+   * Creates a shipper. A non-empty {@code clientSecret} enables the Cloudflare ingestor fallback: a
+   * batch the primary endpoint gives up on is re-wrapped with the account id taken from the log
+   * token's signed {@code sub} claim and retried there. {@code fallbackBaseUrl} is a test override;
+   * empty uses the production host.
    */
   public LogShipper(
       String baseUrl,
@@ -219,9 +219,9 @@ public final class LogShipper {
   }
 
   /**
-   * Extracts the account name from the log token's JWT {@code sub} claim. The signature is
-   * not checked: the claim is compiler-signed, and the request is authenticated by the
-   * client secret; the account only names the storage partition.
+   * Extracts the account name from the log token's JWT {@code sub} claim. The signature is not
+   * checked: the claim is compiler-signed, and the request is authenticated by the client secret;
+   * the account only names the storage partition.
    */
   static String accountFromLogToken(String token) {
     String[] parts = token.split("\\.");
@@ -231,8 +231,7 @@ public final class LogShipper {
     try {
       // Minimal claim read: the payload is compiler-generated JSON whose `sub`
       // names the account. Anything unreadable disables the fallback.
-      String json =
-          new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+      String json = new String(Base64.getUrlDecoder().decode(parts[1]), StandardCharsets.UTF_8);
       int key = json.indexOf("\"sub\"");
       if (key < 0) {
         return null;

@@ -8,9 +8,9 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
-import java.util.Base64;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import org.junit.jupiter.api.AfterEach;
@@ -48,7 +48,9 @@ class LogShipperTest {
   private static String logToken(String account) {
     String payload = "{\"sub\":\"" + account + "\",\"scope\":\"logs:write\"}";
     return "eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiSldUIn0."
-        + Base64.getUrlEncoder().withoutPadding().encodeToString(payload.getBytes(StandardCharsets.UTF_8))
+        + Base64.getUrlEncoder()
+            .withoutPadding()
+            .encodeToString(payload.getBytes(StandardCharsets.UTF_8))
         + ".c2lnbmF0dXJl";
   }
 
@@ -57,7 +59,8 @@ class LogShipperTest {
     FakeIngest primary = new FakeIngest(List.of(503, 503, 503), false);
     FakeIngest fallback = new FakeIngest();
     LogShipper shipper = newTwoDestShipper(primary, fallback);
-    assertThat(shipper.enqueue("batch-1".getBytes(StandardCharsets.UTF_8), logToken("acc-1"))).isTrue();
+    assertThat(shipper.enqueue("batch-1".getBytes(StandardCharsets.UTF_8), logToken("acc-1")))
+        .isTrue();
     assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
     assertThat(primary.requests()).hasSize(3);
     assertThat(fallback.requests()).hasSize(1);
