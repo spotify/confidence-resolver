@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.0-rc3](https://github.com/spotify/confidence-resolver/compare/confidence-cloudflare-resolver-v0.20.0-rc2...confidence-cloudflare-resolver-v0.20.0-rc3) (2026-12-23)
+
+
+### Features
+
+* track events through the state-to-wasm module's track export ([#768](https://github.com/spotify/confidence-resolver/issues/768)) ([2bfce32](https://github.com/spotify/confidence-resolver/commit/2bfce3212154217aec4fd0781c6f8eeb33621fb3))
+
 ## [0.20.0-rc2](https://github.com/spotify/confidence-resolver/compare/confidence-cloudflare-resolver-v0.20.0-rc1...confidence-cloudflare-resolver-v0.20.0-rc2) (2026-12-07)
 
 
