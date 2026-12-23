@@ -4,35 +4,12 @@ import collections
 import threading
 from collections.abc import Callable
 
-import base64
-import json
-
 import httpx
-
-from confidence.proto.confidence.flags.resolver.v1 import internal_api_pb2
 
 DEFAULT_URL = "https://ingestion.confidence.dev/v1/flagLogs:write"
 DEFAULT_FALLBACK_URL = (
     "https://epx-flags-logs.experimentation-platform.workers.dev/v1/flagLogs:ingest"
 )
-
-
-def _account_from_log_token(token: str) -> str | None:
-    """The account name from the log token's signed `sub` claim.
-
-    The signature is not checked: the claim is compiler-signed, and the request is
-    authenticated by the client secret; the account only names the storage partition.
-    """
-    parts = token.split(".")
-    if len(parts) < 2:
-        return None
-    try:
-        padded = parts[1] + "=" * (-len(parts[1]) % 4)
-        claims = json.loads(base64.urlsafe_b64decode(padded))
-        sub = claims.get("sub") if isinstance(claims, dict) else None
-        return sub if isinstance(sub, str) and sub else None
-    except Exception:
-        return None
 
 
 ATTEMPT_TIMEOUT = 5.0
@@ -58,7 +35,6 @@ class Shipper:
         queue_size: int = QUEUE_SIZE,
         backoff: float = 0.2,
         report: Callable[[str], None] | None = None,
-        client_secret: str | None = None,
         fallback_url: str | None = None,
     ) -> None:
         self._client = client
@@ -66,12 +42,9 @@ class Shipper:
         self._queue_size = queue_size
         self._backoff = backoff
         self._report = report or (lambda _msg: None)
-        # The Cloudflare ingestor fallback: tried when the primary has exhausted its
-        # retries. The client secret must be set for it to be active; the account
-        # comes from the log token's signed `sub` claim.
-        self._fallback: tuple[str, str] | None = None
-        if client_secret:
-            self._fallback = (fallback_url or DEFAULT_FALLBACK_URL, client_secret)
+        # The Cloudflare ingestor fallback: tried after a retryable primary failure, with
+        # the same request and the same log token as the primary.
+        self._fallback_url = fallback_url or DEFAULT_FALLBACK_URL
         self._queue: collections.deque[tuple[bytes, str]] = collections.deque()
         self._cond = threading.Condition()
         self._closed = False
@@ -123,23 +96,16 @@ class Shipper:
             self._deliver(body, f"Bearer {token}", self._url)
             return
         except Exception as primary_error:
-            if self._fallback is None or self._abandoned.is_set():
+            # A non-retryable status means the batch or token is bad, not that the host
+            # is down: resending it elsewhere does not help.
+            if not isinstance(primary_error, _Retryable) or self._abandoned.is_set():
                 raise
             primary_message = str(primary_error)
-        # The primary gave up after its retries: re-wrap the batch for the Cloudflare ingestor
-        # and give the fallback the same retry budget. The except name is cleared on block
-        # exit, so the primary error's message was captured above.
-        fallback_url, client_secret = self._fallback
-        account_id = _account_from_log_token(token)
-        if not account_id:
-            raise RuntimeError(
-                "flag logs: fallback disabled, the log token carries no account"
-            )
-        wrapped = internal_api_pb2.IngestFlagLogsRequest(
-            account_id=account_id, batch=body
-        ).SerializeToString()
+        # The primary failed retryably: try the Cloudflare ingestor with the same request
+        # and the same log token, with the same retry budget. The except name is cleared on
+        # block exit, so the primary error's message was captured above.
         try:
-            self._deliver(wrapped, f"ClientSecret {client_secret}", fallback_url)
+            self._deliver(body, f"Bearer {token}", self._fallback_url)
         except Exception as fallback_error:
             raise RuntimeError(
                 f"flag logs: primary and fallback both failed "
@@ -157,7 +123,7 @@ class Shipper:
                 return
             except _Retryable as e:
                 last = e
-        raise RuntimeError(str(last))
+        raise last
 
     def _post(self, body: bytes, auth: str, url: str) -> None:
         try:

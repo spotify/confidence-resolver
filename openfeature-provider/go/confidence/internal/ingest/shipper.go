@@ -4,8 +4,6 @@ package ingest
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,17 +12,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"google.golang.org/protobuf/proto"
-
-	resolverpb "github.com/spotify/confidence-resolver/openfeature-provider/go/confidence/internal/s2wpb/resolverpb"
 )
 
 // DefaultBaseURL is the regionless production ingestion host (from the Go POC; unverified).
 const DefaultBaseURL = "https://ingestion.confidence.dev"
 
 // DefaultFallbackBaseURL is the Cloudflare ingestor, the fallback destination tried when the
-// primary ingestion host has exhausted its retries. Only used with a ClientSecret.
+// primary ingestion host fails with a retryable error. It authenticates with the same log
+// token as the primary, so it receives the same request.
 const DefaultFallbackBaseURL = "https://epx-flags-logs.experimentation-platform.workers.dev"
 
 const (
@@ -51,12 +46,10 @@ type Shipper struct {
 	report          func(error)
 }
 
-// fallbackDest is the secondary destination: the Cloudflare ingestor, which wraps the batch
-// with the account id it partitions storage by and authenticates with the client secret.
-// The account comes from the log token's signed `sub` claim, not from configuration.
+// fallbackDest is the secondary destination: the Cloudflare ingestor, which accepts the same
+// request as the primary, authenticated with the same log token.
 type fallbackDest struct {
-	url          string
-	clientSecret string
+	url string
 }
 
 type batch struct {
@@ -71,12 +64,9 @@ type Config struct {
 	QueueSize int         // batches; default 64
 	Report    func(error) // delivery failures; default ignore
 
-	// ClientSecret enables the Cloudflare ingestor fallback: a batch the
-	// primary endpoint gives up on is re-wrapped with the account id taken
-	// from the log token's signed `sub` claim and retried there. Empty
-	// disables the fallback.
-	ClientSecret    string
-	FallbackBaseURL string // test override; empty uses DefaultFallbackBaseURL
+	// FallbackBaseURL overrides the Cloudflare ingestor fallback destination; empty uses
+	// DefaultFallbackBaseURL.
+	FallbackBaseURL string
 }
 
 func New(cfg Config) *Shipper {
@@ -92,14 +82,11 @@ func New(cfg Config) *Shipper {
 	if cfg.Report == nil {
 		cfg.Report = func(error) {}
 	}
-	var fb *fallbackDest
-	if cfg.ClientSecret != "" {
-		base := cfg.FallbackBaseURL
-		if base == "" {
-			base = DefaultFallbackBaseURL
-		}
-		fb = &fallbackDest{url: strings.TrimRight(base, "/") + fallbackPath, clientSecret: cfg.ClientSecret}
+	base := cfg.FallbackBaseURL
+	if base == "" {
+		base = DefaultFallbackBaseURL
 	}
+	fb := &fallbackDest{url: strings.TrimRight(base, "/") + fallbackPath}
 	s := &Shipper{
 		url: cfg.BaseURL + path, client: cfg.Client, backoff: 200 * time.Millisecond, fallback: fb,
 		queue: make(chan batch, cfg.QueueSize), done: make(chan struct{}), report: cfg.Report,
@@ -162,49 +149,17 @@ type retryable struct{ error }
 
 func (s *Shipper) send(b batch) error {
 	err := s.deliver(s.url, "Bearer "+b.token, b.body)
-	if err == nil || s.fallback == nil {
+	// A non-retryable status means the batch or token is bad, not that the host is down:
+	// resending it elsewhere does not help.
+	if err == nil || !errors.As(err, &retryable{}) {
 		return err
 	}
-	// The primary gave up after its retries: re-wrap the batch for the Cloudflare ingestor
-	// and give the fallback the same retry budget. A total failure reports both causes.
-	// The account comes from the log token's signed `sub` claim — the same claim the
-	// ingestor's verifier treats as the account — so no configuration is needed.
-	accountID := accountFromLogToken(b.token)
-	if accountID == "" {
-		return errors.Join(err, errors.New("fallback disabled: log token carries no account"))
-	}
-	wrapped, werr := proto.Marshal(&resolverpb.IngestFlagLogsRequest{
-		AccountId: accountID,
-		Batch:     b.body,
-	})
-	if werr != nil {
-		return errors.Join(err, werr)
-	}
-	if ferr := s.deliver(s.fallback.url, "ClientSecret "+s.fallback.clientSecret, wrapped); ferr != nil {
+	// The primary failed retryably: try the Cloudflare ingestor with the same request and
+	// the same log token, with the same retry budget. A total failure reports both causes.
+	if ferr := s.deliver(s.fallback.url, "Bearer "+b.token, b.body); ferr != nil {
 		return errors.Join(err, ferr)
 	}
 	return nil
-}
-
-// accountFromLogToken extracts the account name from the log token's JWT `sub` claim. The
-// signature is not checked: the claim is compiler-signed, and the request is authenticated
-// by the client secret; the account only names the storage partition.
-func accountFromLogToken(token string) string {
-	parts := strings.Split(token, ".")
-	if len(parts) < 2 {
-		return ""
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
-	var claims struct {
-		Sub string `json:"sub"`
-	}
-	if json.Unmarshal(payload, &claims) != nil || claims.Sub == "" {
-		return ""
-	}
-	return claims.Sub
 }
 
 // deliver sends one body to one destination, retrying per the shared policy.

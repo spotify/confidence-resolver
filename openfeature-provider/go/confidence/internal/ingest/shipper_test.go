@@ -10,10 +10,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"google.golang.org/protobuf/proto"
-
-	resolverpb "github.com/spotify/confidence-resolver/openfeature-provider/go/confidence/internal/s2wpb/resolverpb"
 )
 
 type server struct {
@@ -45,7 +41,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func newShipper(t *testing.T, s *server, queue int) *Shipper {
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
-	sh := New(Config{BaseURL: srv.URL, Client: srv.Client(), QueueSize: queue})
+	// The fallback is always on: park it on a server that never accepts, so single-destination
+	// tests only exercise the primary.
+	fb := &server{statuses: []int{503, 503, 503}}
+	fsrv := httptest.NewServer(fb)
+	t.Cleanup(fsrv.Close)
+	sh := New(Config{BaseURL: srv.URL, FallbackBaseURL: fsrv.URL, Client: srv.Client(), QueueSize: queue})
 	sh.backoff = time.Millisecond
 	return sh
 }
@@ -56,17 +57,12 @@ func newTwoDestShipper(t *testing.T, primary, fallback *server) *Shipper {
 	t.Cleanup(psrv.Close)
 	fsrv := httptest.NewServer(fallback)
 	t.Cleanup(fsrv.Close)
-	sh := New(Config{
-		BaseURL: psrv.URL, FallbackBaseURL: fsrv.URL, Client: psrv.Client(),
-		ClientSecret: "s3cret",
-	})
+	sh := New(Config{BaseURL: psrv.URL, FallbackBaseURL: fsrv.URL, Client: psrv.Client()})
 	sh.backoff = time.Millisecond
 	return sh
 }
 
-// logToken returns a bare Ed25519-shaped JWT whose signed `sub` claim names the account,
-// as the state-to-wasm compiler issues them. The shipper reads the claim without
-// verifying the signature.
+// logToken returns a bare Ed25519-shaped JWT as the state-to-wasm compiler issues them.
 func logToken(account string) string {
 	payload := fmt.Sprintf(`{"sub":%q,"scope":"logs:write"}`, account)
 	return "eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiSldUIn0." +
@@ -115,7 +111,8 @@ func TestRetries(t *testing.T) {
 	}
 }
 
-// The primary exhausted its retries: the batch is re-wrapped and retried on the fallback.
+// The primary exhausted its retries: the same request is retried on the fallback, with the
+// same log token.
 func TestFallbackAfterPrimaryExhaustsRetries(t *testing.T) {
 	primary := &server{statuses: []int{503, 503, 503}}
 	fb := &server{}
@@ -131,15 +128,8 @@ func TestFallbackAfterPrimaryExhaustsRetries(t *testing.T) {
 		t.Fatalf("fallback requests=%d, want 1", len(fb.got))
 	}
 	got := fb.got[0]
-	if got.path != "/v1/flagLogs:ingest" || got.auth != "ClientSecret s3cret" || got.contentType != "application/x-protobuf" {
+	if got.path != "/v1/flagLogs:ingest" || got.auth != "Bearer "+logToken("acc-1") || got.contentType != "application/x-protobuf" || got.body != "batch-1" {
 		t.Errorf("fallback request %+v", got)
-	}
-	var wrapped resolverpb.IngestFlagLogsRequest
-	if err := proto.Unmarshal([]byte(got.body), &wrapped); err != nil {
-		t.Fatal(err)
-	}
-	if wrapped.AccountId != "acc-1" || string(wrapped.Batch) != "batch-1" {
-		t.Errorf("wrapped payload account=%q batch=%q", wrapped.AccountId, wrapped.Batch)
 	}
 	if sh.Failed() != 0 {
 		t.Errorf("Failed()=%d, want 0", sh.Failed())
@@ -159,8 +149,9 @@ func TestFallbackRetriesAndThenSucceeds(t *testing.T) {
 	}
 }
 
-// A non-retryable rejection from the primary is still a primary failure: the fallback is tried.
-func TestFallbackTriggeredByNonRetryableStatus(t *testing.T) {
+// A non-retryable rejection means the batch or token is bad, not that the host is down:
+// the fallback is not tried.
+func TestNoFallbackOnNonRetryableStatus(t *testing.T) {
 	primary := &server{statuses: []int{400}}
 	fb := &server{}
 	sh := newTwoDestShipper(t, primary, fb)
@@ -168,21 +159,8 @@ func TestFallbackTriggeredByNonRetryableStatus(t *testing.T) {
 	if err := sh.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(primary.got) != 1 || len(fb.got) != 1 || sh.Failed() != 0 {
-		t.Errorf("primary=%d fallback=%d failed=%d, want 1 1 0", len(primary.got), len(fb.got), sh.Failed())
-	}
-}
-
-func TestNoFallbackWhenTokenHasNoAccount(t *testing.T) {
-	primary := &server{statuses: []int{503, 503, 503}}
-	fb := &server{}
-	sh := newTwoDestShipper(t, primary, fb)
-	sh.Enqueue([]byte("b"), "t") // not a JWT: no account to attribute the batch to
-	if err := sh.Close(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if len(primary.got) != 3 || len(fb.got) != 0 || sh.Failed() != 1 {
-		t.Errorf("primary=%d fallback=%d failed=%d, want 3 0 1", len(primary.got), len(fb.got), sh.Failed())
+	if len(primary.got) != 1 || len(fb.got) != 0 || sh.Failed() != 1 {
+		t.Errorf("primary=%d fallback=%d failed=%d, want 1 0 1", len(primary.got), len(fb.got), sh.Failed())
 	}
 }
 

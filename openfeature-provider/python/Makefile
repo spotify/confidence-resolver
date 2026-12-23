@@ -57,7 +57,6 @@ PROTO_FILES := \
 	confidence/flags/wasm/v1/telemetry.proto \
 	confidence/flags/resolver/v1/api.proto \
 	confidence/flags/resolver/v1/types.proto \
-	confidence/flags/resolver/v1/internal_api.proto \
 	confidence/flags/resolver/v1/events/events.proto \
 	confidence/flags/types/v1/types.proto \
 	confidence/flags/types/v1/target.proto \

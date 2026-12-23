@@ -133,7 +133,6 @@ public final class Engine {
             cfg.httpClient,
             0,
             t -> cfg.logger.warn("flag log delivery failed", t),
-            cfg.clientSecret,
             null);
   }
 

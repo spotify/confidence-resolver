@@ -1,7 +1,7 @@
 // Ships the module's flag logs to Confidence ingestion: each WriteFlagLogsRequest verbatim, as
-// protobuf, with the log token of the generation that emitted it, and — when the account is
-// configured — retries the Cloudflare ingestor after the primary endpoint has exhausted its
-// retries. Copied from confidence-cloudflare-resolver/worker/logs/ingest.ts; the fallback is a
+// protobuf, with the log token of the generation that emitted it, and — if the primary endpoint
+// gives up on a retryable failure — the same request retried against the Cloudflare ingestor,
+// authenticated with the same log token. Copied from confidence-cloudflare-resolver/worker/logs/ingest.ts; the fallback is a
 // provider-side addition not present in the Worker's sink. Each batch
 // is delivered on its own, starting at once, so on serverless platforms its delivery can be handed
 // to the `waitUntil` of the request whose module call emitted it. Instead of a queue drained by a
@@ -10,8 +10,6 @@
 //
 // Differences from the Worker's sink: the log token is passed per batch (a new generation may carry
 // a new one), deliveries that fail are counted, and `close` drains what is in flight.
-
-import { IngestFlagLogsRequest } from '../proto/confidence/flags/resolver/v1/internal_api';
 
 export const DEFAULT_INGEST_URL = 'https://ingestion.confidence.dev/v1/flagLogs:write';
 
@@ -33,12 +31,6 @@ export interface ShipperOptions {
   url?: string;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
-  /**
-   * Enables the Cloudflare ingestor fallback: a batch the primary endpoint gives up on is
-   * re-wrapped with the account id and retried there, authenticated with the client secret.
-   * The client secret must be set for the fallback to be active.
-   */
-  clientSecret?: string;
   /** For tests. */
   fallbackUrl?: string;
 }
@@ -111,33 +103,38 @@ export class Shipper {
   private async deliver(batch: Uint8Array, logToken: string): Promise<void> {
     const causes: unknown[] = [];
     for (const target of this.targets(batch, logToken)) {
-      const error = await this.deliverTarget(target);
-      if (error === undefined) return; // some destination accepted it
-      causes.push(error);
+      const outcome = await this.deliverTarget(target);
+      if (outcome === undefined) return; // some destination accepted it
+      causes.push(outcome.error);
+      // A non-retryable status means the batch or token is bad, not that the host is down:
+      // resending it elsewhere does not help.
+      if (!outcome.retryable) break;
     }
     // Every destination failed: keep each one's reason, so a primary rejection
     // is not hidden behind the fallback's.
     throw new AggregateError(causes, `flag-log delivery of ${batch.length} bytes failed; dropping it`);
   }
 
-  /** The primary ingestion endpoint, then — when configured — the Cloudflare ingestor. */
+  /**
+   * The primary ingestion endpoint, then the Cloudflare ingestor: the same request, authenticated
+   * with the same log token, to the same account the token names.
+   */
   private *targets(batch: Uint8Array, logToken: string): Generator<Target> {
     yield { url: this.options.url ?? DEFAULT_INGEST_URL, auth: `Bearer ${logToken}`, body: batch };
-    const { clientSecret } = this.options;
-    const accountId = accountFromLogToken(logToken);
-    if (!clientSecret || !accountId) return;
     yield {
       url: this.options.fallbackUrl ?? DEFAULT_FALLBACK_INGEST_URL,
-      auth: `ClientSecret ${clientSecret}`,
-      body: IngestFlagLogsRequest.encode(IngestFlagLogsRequest.create({ accountId, batch })).finish(),
+      auth: `Bearer ${logToken}`,
+      body: batch,
     };
   }
 
-  /** Retries one destination. Returns undefined on success, the last error otherwise. */
-  private async deliverTarget(target: Target): Promise<unknown> {
+  /** Retries one destination. Returns undefined on success, the last error and whether it
+   *  represents a retryable failure (network errors, timeouts, 408, 429, 5xx) otherwise. */
+  private async deliverTarget(target: Target): Promise<{ error: unknown; retryable: boolean } | undefined> {
     const { maxAttempts = 3, retryBaseMs = 250 } = this.options;
     const sleep = this.options.sleep ?? (ms => new Promise<void>(r => setTimeout(r, ms)));
     let last: unknown;
+    let lastRetryable = true;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (attempt > 1) await sleep(retryBaseMs * 4 ** (attempt - 2));
       try {
@@ -148,12 +145,13 @@ export class Shipper {
         }
         await response.body?.cancel();
         last = new Error(`flag-log delivery: HTTP ${response.status}`);
-        if (!retryable(response.status)) break;
+        lastRetryable = retryable(response.status);
+        if (!lastRetryable) break;
       } catch (error) {
         last = error ?? new Error('flag-log delivery: fetch rejected without a reason');
       }
     }
-    return last;
+    return { error: last, retryable: lastRetryable };
   }
 
   private post(target: Target): Promise<Response> {
@@ -169,23 +167,4 @@ export class Shipper {
 
 function retryable(status: number): boolean {
   return status === 408 || status === 429 || status >= 500;
-}
-
-/**
- * Extracts the account name from the log token's signed `sub` claim — the same claim the
- * ingestor's log-token verifier treats as the account. The signature is not checked here:
- * the claim is compiler-signed, and the request itself is authenticated by the client
- * secret; the account only names the storage partition.
- */
-export function accountFromLogToken(logToken: string): string | undefined {
-  const payload = logToken.split('.')[1];
-  if (!payload) return undefined;
-  try {
-    const b64 = payload.replace(/-/g, '+').replace(/_/g, '/');
-    const claims = JSON.parse(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)));
-    const sub = claims?.sub;
-    return typeof sub === 'string' && sub.length > 0 ? sub : undefined;
-  } catch {
-    return undefined;
-  }
 }

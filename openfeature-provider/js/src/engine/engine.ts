@@ -177,7 +177,6 @@ export class Engine {
       reportFailure: e => config.logger.warn('flag-log delivery', e),
       url: config.ingestUrl,
       fetch: config.fetch,
-      clientSecret: config.clientSecret,
     });
     this.scheduler = new Scheduler({
       flush: () => this.flush(),

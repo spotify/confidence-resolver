@@ -8,11 +8,15 @@ from tests.testutil.backend import FALLBACK_URL, INGEST_URL, Backend
 
 
 def make_shipper(backend: Backend, **kw) -> Shipper:
-    return Shipper(backend.client, url=INGEST_URL, backoff=0.001, **kw)
+    # The fallback is always on: park it on statuses the single-destination tests never reach.
+    backend.fail_fallback(503, 503, 503)
+    return Shipper(
+        backend.client, url=INGEST_URL, fallback_url=FALLBACK_URL, backoff=0.001, **kw
+    )
 
 
 def log_token(account: str) -> str:
-    """A bare Ed25519-shaped JWT whose signed `sub` claim names the account."""
+    """A bare Ed25519-shaped JWT as the compiler issues them."""
     import base64
     import json
 
@@ -27,16 +31,11 @@ def log_token(account: str) -> str:
 
 
 def make_two_dest_shipper(backend: Backend, **kw) -> Shipper:
-    """A shipper with the Cloudflare ingestor fallback configured.
-
-    The fallback engages for batches whose log token carries the account's `sub`
-    claim; tests that need it enqueue a token from `log_token`.
-    """
+    """A shipper with the Cloudflare ingestor fallback pointed at the fake backend."""
     return Shipper(
         backend.client,
         url=INGEST_URL,
         fallback_url=FALLBACK_URL,
-        client_secret="s3cret",
         backoff=0.001,
         **kw,
     )
@@ -79,8 +78,7 @@ def test_falls_back_after_primary_exhausts_retries():
     assert b.batches() == []
     fb = b.fallback_batches()
     assert len(fb) == 1
-    assert fb[0].auth == "ClientSecret s3cret"
-    assert fb[0].account_id == "acc-1"
+    assert fb[0].auth == f"Bearer {log_token('acc-1')}"
     assert fb[0].body == b"batch-1"
     assert s.failed == 0
 
@@ -95,21 +93,13 @@ def test_fallback_retries_then_succeeds():
     assert len(b.fallback_batches()) == 1 and s.failed == 0
 
 
-def test_non_retryable_primary_still_falls_back():
+def test_no_fallback_on_non_retryable_status():
+    # A non-retryable status means the batch or token is bad, not that the host is down.
     b = Backend()
     b.fail_ingest(400)
-    s = make_two_dest_shipper(b)
-    s.enqueue(b"x", log_token("acc-1"))
-    assert s.close(5)
-    assert len(b.fallback_batches()) == 1 and s.failed == 0
-
-
-def test_no_fallback_when_token_has_no_account():
-    b = Backend()
-    b.fail_ingest(500, 500, 500)
     errors: list[str] = []
     s = make_two_dest_shipper(b, report=errors.append)
-    s.enqueue(b"x", "t")  # not a JWT: no account to attribute the batch to
+    s.enqueue(b"x", log_token("acc-1"))
     assert s.close(5)
     assert b.fallback_batches() == [] and s.failed == 1 and len(errors) == 1
 
@@ -180,7 +170,7 @@ def test_abandoned_delivery_skips_fallback_and_queued_batches():
         return httpx.Response(503)
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        s = Shipper(client, url=INGEST_URL, client_secret="test")
+        s = Shipper(client, url=INGEST_URL, fallback_url=FALLBACK_URL)
         s.enqueue(b"1", "t")
         assert entered.wait(5)
         s.enqueue(b"2", "t")

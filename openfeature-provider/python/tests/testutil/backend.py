@@ -7,7 +7,6 @@ from dataclasses import dataclass
 import httpx
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from confidence.proto.confidence.flags.resolver.v1 import internal_api_pb2
 from confidence.proto.confidence.flags.wasm.v1 import api_pb2, client_module_pb2
 
 SECRET = "test-secret"
@@ -26,7 +25,6 @@ class Batch:
 @dataclass
 class FallbackBatch:
     auth: str
-    account_id: str
     body: bytes
 
 
@@ -114,13 +112,9 @@ class Backend:
             with self._lock:
                 if self._fallback_statuses:
                     return httpx.Response(self._fallback_statuses.pop(0))
-                wrapped = internal_api_pb2.IngestFlagLogsRequest()
-                wrapped.ParseFromString(request.content)
                 self._fallback_batches.append(
                     FallbackBatch(
-                        request.headers.get("Authorization", ""),
-                        wrapped.account_id,
-                        wrapped.batch,
+                        request.headers.get("Authorization", ""), request.content
                     )
                 )
             return httpx.Response(200)

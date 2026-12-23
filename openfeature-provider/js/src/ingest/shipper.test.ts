@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { IngestFlagLogsRequest } from '../proto/confidence/flags/resolver/v1/internal_api';
 import { DEFAULT_FALLBACK_INGEST_URL, DEFAULT_INGEST_URL, Shipper } from './shipper';
 
 function newShipper(responses: (Response | Error | Promise<Response>)[], options: { maxPending?: number } = {}) {
@@ -54,18 +53,8 @@ describe('Shipper', () => {
     expect(failures).toEqual([]);
   });
 
-  it('gives up after the last attempt, counts and reports it, without rejecting', async () => {
-    const statuses = [500, 429, 408].map(status => new Response(null, { status }));
-    const { shipper, calls, failures } = newShipper(statuses);
-    await expect(shipper.send(new Uint8Array([1]), 't')).resolves.toBeUndefined();
-    expect(calls).toHaveLength(3);
-    expect(shipper.failedBatches()).toBe(1);
-    expect(String(failures[0])).toMatch(/failed; dropping it/);
-  });
-
-  describe('with the Cloudflare ingestor fallback configured', () => {
-    /** Primary and fallback responses, each list served in order per destination. */
-    /** A bare Ed25519 JWT whose signed `sub` claim names the account, as the compiler issues. */
+  describe('with the Cloudflare ingestor fallback', () => {
+    /** A bare Ed25519 JWT as the compiler issues it. */
     function fakeLogToken(account: string): string {
       const payload = btoa(JSON.stringify({ sub: account, scope: 'logs:write' }))
         .replace(/\+/g, '-')
@@ -86,7 +75,6 @@ describe('Shipper', () => {
       const shipper = new Shipper({
         reportFailure: e => failures.push(e),
         sleep: async ms => void sleeps.push(ms),
-        clientSecret: 's3cret',
         fetch: async (input, init) => {
           const call = {
             url: String(input),
@@ -108,7 +96,6 @@ describe('Shipper', () => {
       const calls: string[] = [];
       const failures: unknown[] = [];
       const shipper = new Shipper({
-        clientSecret: 'test',
         maxAttempts: 1,
         reportFailure: error => failures.push(error),
         fetch: input => {
@@ -116,7 +103,7 @@ describe('Shipper', () => {
           return Promise.reject();
         },
       });
-      await shipper.send(new Uint8Array([1]), fakeLogToken('acc-1'));
+      await shipper.send(new Uint8Array([1]), 't');
       expect(calls).toEqual([DEFAULT_INGEST_URL, DEFAULT_FALLBACK_INGEST_URL]);
       expect(failures).toHaveLength(1);
       expect(shipper.failedBatches()).toBe(1);
@@ -132,10 +119,8 @@ describe('Shipper', () => {
       expect(primaryCalls).toHaveLength(3);
       expect(fallbackCalls).toHaveLength(1);
       expect(fallbackCalls[0]?.url).toBe(DEFAULT_FALLBACK_INGEST_URL);
-      expect(fallbackCalls[0]?.headers.get('Authorization')).toBe('ClientSecret s3cret');
-      const wrapped = IngestFlagLogsRequest.decode(fallbackCalls[0]?.body);
-      expect(wrapped.accountId).toBe('acc-1');
-      expect(wrapped.batch).toEqual(batch);
+      expect(fallbackCalls[0]?.headers.get('Authorization')).toBe(`Bearer ${token}`);
+      expect(fallbackCalls[0]?.body).toEqual(batch);
       expect(failures).toEqual([]);
     });
 
@@ -150,15 +135,17 @@ describe('Shipper', () => {
       expect(failures).toEqual([]);
     });
 
-    it('falls back even when the primary rejects without a retryable status', async () => {
+    it('does not fall back when the primary rejects with a non-retryable status', async () => {
+      // A non-retryable status means the batch or token is bad, not that the host is down.
       const { shipper, primaryCalls, fallbackCalls, failures, token } = newTwoDestShipper(
         [new Response(null, { status: 401 })],
         [],
       );
       await shipper.send(new Uint8Array([1]), token);
       expect(primaryCalls).toHaveLength(1);
-      expect(fallbackCalls).toHaveLength(1);
-      expect(failures).toEqual([]);
+      expect(fallbackCalls).toHaveLength(0);
+      expect(shipper.failedBatches()).toBe(1);
+      expect(failures).toHaveLength(1);
     });
 
     it('counts a batch once when both destinations fail', async () => {
@@ -176,31 +163,6 @@ describe('Shipper', () => {
       expect(causes).toHaveLength(2);
       expect(causes.every(cause => cause.includes('HTTP 503'))).toBe(true);
     });
-    it('does not fall back when the log token carries no account', async () => {
-      // 't' is not a JWT: the fallback cannot know which account to attribute the batch to.
-      const { shipper, primaryCalls, fallbackCalls, failures, token } = newTwoDestShipper(
-        [new Response(null, { status: 503 }), new Response(null, { status: 503 }), new Response(null, { status: 503 })],
-        [],
-        't',
-      );
-      await shipper.send(new Uint8Array([1]), 't');
-      expect(primaryCalls).toHaveLength(3);
-      expect(fallbackCalls).toHaveLength(0);
-      expect(shipper.failedBatches()).toBe(1);
-      expect(failures).toHaveLength(1);
-    });
-  });
-
-  it('does not fall back without clientSecret', async () => {
-    const { shipper, calls, failures } = newShipper([
-      new Response(null, { status: 503 }),
-      new Response(null, { status: 503 }),
-      new Response(null, { status: 503 }),
-    ]);
-    await shipper.send(new Uint8Array([1]), 't');
-    expect(calls).toHaveLength(3);
-    expect(shipper.failedBatches()).toBe(1);
-    expect(failures).toHaveLength(1);
   });
 
   it('does not retry other statuses', async () => {

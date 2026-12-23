@@ -147,8 +147,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	}
 	e.shipper = ingest.New(ingest.Config{
 		BaseURL: cfg.IngestBaseURL, Client: cfg.HTTPClient,
-		ClientSecret: cfg.ClientSecret,
-		Report:       func(err error) { cfg.Logger.Warn("flag log delivery failed", "error", err) },
+		Report: func(err error) { cfg.Logger.Warn("flag log delivery failed", "error", err) },
 	})
 	return e, nil
 }

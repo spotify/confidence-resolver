@@ -152,7 +152,6 @@ class Engine:
         self._shipper = Shipper(
             config.http_client,
             config.ingest_url,
-            client_secret=config.client_secret,
             report=lambda msg: self._log.warning("flag log delivery failed: %s", msg),
         )
 
