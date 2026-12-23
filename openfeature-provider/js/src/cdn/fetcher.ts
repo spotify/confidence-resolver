@@ -69,11 +69,14 @@ export async function modulePath(clientSecret: string): Promise<string> {
   return `/modules/${hash}/${PROFILE.toLowerCase()}.wasm.enc`;
 }
 
+function trimTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === '/') end--;
+  return url.slice(0, end);
+}
+
 export async function moduleUrl(cdnUrl: string, clientSecret: string): Promise<string> {
-  let base = cdnUrl;
-  while (base.endsWith('/')) base = base.slice(0, -1);
-  const path = await modulePath(clientSecret);
-  return `${base}${path}`;
+  return `${trimTrailingSlashes(cdnUrl)}${await modulePath(clientSecret)}`;
 }
 
 /** Polls one credential's module, with ETags for conditional requests. */
@@ -95,9 +98,9 @@ export class Fetcher {
   /** Throws TerminalError if the encryption key is malformed. */
   static async create(options: FetcherOptions): Promise<Fetcher> {
     const key = await importModuleKey(options.encryptionKey);
-    const isDefaultCdn = !options.cdnUrl || options.cdnUrl.replace(/\/+$/, '') === DEFAULT_CDN_URL;
+    const base = trimTrailingSlashes(options.cdnUrl ?? DEFAULT_CDN_URL);
+    const isDefaultCdn = !options.cdnUrl || base === DEFAULT_CDN_URL;
     const path = await modulePath(options.clientSecret);
-    const base = (options.cdnUrl ?? DEFAULT_CDN_URL).replace(/\/+$/, '');
     const url = `${base}${path}`;
     const fallbackUrl = isDefaultCdn ? `${DEFAULT_FALLBACK_BASE_URL}${path}` : undefined;
     return new Fetcher(options, key, url, fallbackUrl, path);

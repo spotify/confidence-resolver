@@ -57,7 +57,18 @@ const create = (fetch: typeof globalThis.fetch, extra: Partial<FetcherOptions> =
 const ok = async (etag = '"v1"') =>
   new Response(await seal(WASM, 'log-token'), { status: 200, headers: { ETag: etag } });
 
+function requestUrl(input: string | URL | Request): URL {
+  return new URL(input instanceof Request ? input.url : input);
+}
+
 describe('Fetcher', () => {
+  it('trims trailing slashes without changing internal slashes', async () => {
+    const base = 'https://cdn.example/a//b';
+    const url = await moduleUrl(base, SECRET);
+    expect(url).toMatch(/^https:\/\/cdn\.example\/a\/\/b\/modules\//);
+    expect(await moduleUrl(base + '/'.repeat(10_000), SECRET)).toBe(url);
+  });
+
   it('fetches the single-threaded profile from the hashed path and decrypts it', async () => {
     const body = await ok();
     const { fetch, calls } = server([() => body]);
@@ -163,16 +174,16 @@ describe('Fetcher', () => {
     const gcsUrl = `https://storage.googleapis.com${expectedPath}?sig=123`;
 
     const calls: string[] = [];
-    const mockFetch = async (url: string | URL | Request, init?: RequestInit) => {
-      const urlStr = url.toString();
-      calls.push(urlStr);
-      if (urlStr.includes('confidence-resolver-module-cdn.spotifycdn.com')) {
+    const mockFetch = async (url: string | URL | Request) => {
+      const { href, hostname, pathname } = requestUrl(url);
+      calls.push(href);
+      if (hostname === 'confidence-resolver-module-cdn.spotifycdn.com') {
         return new Response(null, { status: 500 });
       }
-      if (urlStr.includes('resolver.confidence.dev/modules/')) {
+      if (hostname === 'resolver.confidence.dev' && pathname.startsWith('/modules/')) {
         return new Response(null, { status: 307, headers: { Location: gcsUrl } });
       }
-      if (urlStr.includes('storage.googleapis.com')) {
+      if (hostname === 'storage.googleapis.com') {
         return new Response(await seal(WASM, 'log-token-fallback'), {
           status: 200,
           headers: { ETag: '"v-fallback"' },
@@ -200,14 +211,14 @@ describe('Fetcher', () => {
     const gcsUrl = `https://storage.googleapis.com${expectedPath}?sig=123`;
 
     const mockFetch = async (url: string | URL | Request) => {
-      const urlStr = url.toString();
-      if (urlStr.includes('confidence-resolver-module-cdn.spotifycdn.com')) {
+      const { hostname, pathname } = requestUrl(url);
+      if (hostname === 'confidence-resolver-module-cdn.spotifycdn.com') {
         return new Response(null, { status: 503 });
       }
-      if (urlStr.includes('resolver.confidence.dev/modules/')) {
+      if (hostname === 'resolver.confidence.dev' && pathname.startsWith('/modules/')) {
         return new Response(null, { status: 307, headers: { Location: gcsUrl } });
       }
-      if (urlStr.includes('storage.googleapis.com')) {
+      if (hostname === 'storage.googleapis.com') {
         return new Response(null, { status: 304 });
       }
       return new Response(null, { status: 404 });
@@ -225,11 +236,11 @@ describe('Fetcher', () => {
 
   it('rejects invalid redirect target in fallback', async () => {
     const mockFetch = async (url: string | URL | Request) => {
-      const urlStr = url.toString();
-      if (urlStr.includes('confidence-resolver-module-cdn.spotifycdn.com')) {
+      const { hostname, pathname } = requestUrl(url);
+      if (hostname === 'confidence-resolver-module-cdn.spotifycdn.com') {
         return new Response(null, { status: 502 });
       }
-      if (urlStr.includes('resolver.confidence.dev/modules/')) {
+      if (hostname === 'resolver.confidence.dev' && pathname.startsWith('/modules/')) {
         return new Response(null, { status: 307, headers: { Location: 'https://evil.com/malicious' } });
       }
       return new Response(null, { status: 404 });
@@ -247,8 +258,8 @@ describe('Fetcher', () => {
   it('does not invoke fallback when custom cdnUrl is configured', async () => {
     let fallbackCalled = false;
     const mockFetch = async (url: string | URL | Request) => {
-      const urlStr = url.toString();
-      if (urlStr.includes('resolver.confidence.dev/modules/')) {
+      const { hostname, pathname } = requestUrl(url);
+      if (hostname === 'resolver.confidence.dev' && pathname.startsWith('/modules/')) {
         fallbackCalled = true;
       }
       return new Response(null, { status: 500 });
@@ -274,13 +285,13 @@ describe('Fetcher', () => {
     let gcsCalled = false;
 
     const mockFetch = async (url: string | URL | Request, init?: RequestInit) => {
-      const urlStr = url.toString();
-      if (urlStr.includes('spotifycdn.com')) {
+      const { hostname, pathname } = requestUrl(url);
+      if (hostname === 'confidence-resolver-module-cdn.spotifycdn.com') {
         return new Promise<Response>((_, reject) => {
           init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
         });
       }
-      if (urlStr.includes('resolver.confidence.dev/modules/')) {
+      if (hostname === 'resolver.confidence.dev' && pathname.startsWith('/modules/')) {
         fallbackRouteCalled = true;
         return new Response(null, {
           status: 307,
@@ -289,7 +300,7 @@ describe('Fetcher', () => {
           },
         });
       }
-      if (urlStr.includes('storage.googleapis.com')) {
+      if (hostname === 'storage.googleapis.com') {
         gcsCalled = true;
         return new Response(sealed, {
           status: 200,
@@ -318,8 +329,8 @@ describe('Fetcher', () => {
     const controller = new AbortController();
 
     const mockFetch = async (url: string | URL | Request) => {
-      const urlStr = url.toString();
-      if (urlStr.includes('resolver.confidence.dev/modules/')) {
+      const { hostname, pathname } = requestUrl(url);
+      if (hostname === 'resolver.confidence.dev' && pathname.startsWith('/modules/')) {
         fallbackCalled = true;
       }
       return new Response(null, { status: 500 });
