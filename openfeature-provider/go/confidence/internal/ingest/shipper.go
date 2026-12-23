@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,8 +17,14 @@ import (
 // DefaultBaseURL is the regionless production ingestion host (from the Go POC; unverified).
 const DefaultBaseURL = "https://ingestion.confidence.dev"
 
+// DefaultFallbackBaseURL is the Cloudflare ingestor, the fallback destination tried when the
+// primary ingestion host fails with a retryable error. It authenticates with the same log
+// token as the primary, so it receives the same request.
+const DefaultFallbackBaseURL = "https://epx-flags-logs.experimentation-platform.workers.dev"
+
 const (
 	path           = "/v1/flagLogs:write"
+	fallbackPath   = "/v1/flagLogs:ingest"
 	attemptTimeout = 5 * time.Second
 	maxAttempts    = 3
 )
@@ -25,17 +32,24 @@ const (
 // Shipper sends batches from a bounded queue on a background goroutine. Batches the queue can't
 // hold are dropped and counted rather than blocking the caller, which may be inside a WASM call.
 type Shipper struct {
-	url     string
-	client  *http.Client
-	backoff time.Duration
-	queue   chan batch
-	done    chan struct{}
+	url      string
+	client   *http.Client
+	backoff  time.Duration
+	queue    chan batch
+	done     chan struct{}
+	fallback *fallbackDest
 
 	mu     sync.RWMutex // guards closed against concurrent Enqueue
 	closed bool
 
 	dropped, failed atomic.Uint64
 	report          func(error)
+}
+
+// fallbackDest is the secondary destination: the Cloudflare ingestor, which accepts the same
+// request as the primary, authenticated with the same log token.
+type fallbackDest struct {
+	url string
 }
 
 type batch struct {
@@ -49,6 +63,10 @@ type Config struct {
 	Client    *http.Client
 	QueueSize int         // batches; default 64
 	Report    func(error) // delivery failures; default ignore
+
+	// FallbackBaseURL overrides the Cloudflare ingestor fallback destination; empty uses
+	// DefaultFallbackBaseURL.
+	FallbackBaseURL string
 }
 
 func New(cfg Config) *Shipper {
@@ -64,8 +82,13 @@ func New(cfg Config) *Shipper {
 	if cfg.Report == nil {
 		cfg.Report = func(error) {}
 	}
+	base := cfg.FallbackBaseURL
+	if base == "" {
+		base = DefaultFallbackBaseURL
+	}
+	fb := &fallbackDest{url: strings.TrimRight(base, "/") + fallbackPath}
 	s := &Shipper{
-		url: cfg.BaseURL + path, client: cfg.Client, backoff: 200 * time.Millisecond,
+		url: cfg.BaseURL + path, client: cfg.Client, backoff: 200 * time.Millisecond, fallback: fb,
 		queue: make(chan batch, cfg.QueueSize), done: make(chan struct{}), report: cfg.Report,
 	}
 	go s.run()
@@ -125,12 +148,28 @@ func (s *Shipper) run() {
 type retryable struct{ error }
 
 func (s *Shipper) send(b batch) error {
+	err := s.deliver(s.url, "Bearer "+b.token, b.body)
+	// A non-retryable status means the batch or token is bad, not that the host is down:
+	// resending it elsewhere does not help.
+	if err == nil || !errors.As(err, &retryable{}) {
+		return err
+	}
+	// The primary failed retryably: try the Cloudflare ingestor with the same request and
+	// the same log token, with the same retry budget. A total failure reports both causes.
+	if ferr := s.deliver(s.fallback.url, "Bearer "+b.token, b.body); ferr != nil {
+		return errors.Join(err, ferr)
+	}
+	return nil
+}
+
+// deliver sends one body to one destination, retrying per the shared policy.
+func (s *Shipper) deliver(url, auth string, body []byte) error {
 	var err error
 	for attempt := range maxAttempts {
 		if attempt > 0 {
 			time.Sleep(s.backoff << (attempt - 1))
 		}
-		if err = s.post(b); err == nil {
+		if err = s.post(url, auth, body); err == nil {
 			return nil
 		}
 		if !errors.As(err, &retryable{}) {
@@ -140,15 +179,15 @@ func (s *Shipper) send(b batch) error {
 	return err
 }
 
-func (s *Shipper) post(b batch) error {
+func (s *Shipper) post(url, auth string, body []byte) error {
 	ctx, cancel := context.WithTimeout(context.Background(), attemptTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url, bytes.NewReader(b.body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/x-protobuf")
-	req.Header.Set("Authorization", "Bearer "+b.token)
+	req.Header.Set("Authorization", auth)
 	resp, err := s.client.Do(req)
 	if err != nil {
 		return retryable{fmt.Errorf("flag logs: %w", err)}

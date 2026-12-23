@@ -7,6 +7,11 @@ from collections.abc import Callable
 import httpx
 
 DEFAULT_URL = "https://ingestion.confidence.dev/v1/flagLogs:write"
+DEFAULT_FALLBACK_URL = (
+    "https://epx-flags-logs.experimentation-platform.workers.dev/v1/flagLogs:ingest"
+)
+
+
 ATTEMPT_TIMEOUT = 5.0
 MAX_ATTEMPTS = 3
 QUEUE_SIZE = 64
@@ -30,12 +35,16 @@ class Shipper:
         queue_size: int = QUEUE_SIZE,
         backoff: float = 0.2,
         report: Callable[[str], None] | None = None,
+        fallback_url: str | None = None,
     ) -> None:
         self._client = client
         self._url = url or DEFAULT_URL
         self._queue_size = queue_size
         self._backoff = backoff
         self._report = report or (lambda _msg: None)
+        # The Cloudflare ingestor fallback: tried after a retryable primary failure, with
+        # the same request and the same log token as the primary.
+        self._fallback_url = fallback_url or DEFAULT_FALLBACK_URL
         self._queue: collections.deque[tuple[bytes, str]] = collections.deque()
         self._cond = threading.Condition()
         self._closed = False
@@ -83,24 +92,47 @@ class Shipper:
                 self._report(str(e))
 
     def _send(self, body: bytes, token: str) -> None:
+        try:
+            self._deliver(body, f"Bearer {token}", self._url)
+            return
+        except Exception as primary_error:
+            # A non-retryable status means the batch or token is bad, not that the host
+            # is down: resending it elsewhere does not help.
+            if not isinstance(primary_error, _Retryable) or self._abandoned.is_set():
+                raise
+            primary_message = str(primary_error)
+        # The primary failed retryably: try the Cloudflare ingestor with the same request
+        # and the same log token, with the same retry budget. The except name is cleared on
+        # block exit, so the primary error's message was captured above.
+        try:
+            self._deliver(body, f"Bearer {token}", self._fallback_url)
+        except Exception as fallback_error:
+            raise RuntimeError(
+                f"flag logs: primary and fallback both failed "
+                f"({primary_message}; {fallback_error})"
+            ) from fallback_error
+
+    def _deliver(self, body: bytes, auth: str, url: str) -> None:
+        last: Exception
         for attempt in range(MAX_ATTEMPTS):
-            if attempt and self._abandoned.wait(self._backoff * (1 << (attempt - 1))):
+            delay = self._backoff * (1 << (attempt - 1)) if attempt else 0
+            if self._abandoned.wait(delay):
                 raise RuntimeError("flag logs: shutdown before delivery")
             try:
-                self._post(body, token)
+                self._post(body, auth, url)
                 return
             except _Retryable as e:
                 last = e
-        raise RuntimeError(str(last))
+        raise last
 
-    def _post(self, body: bytes, token: str) -> None:
+    def _post(self, body: bytes, auth: str, url: str) -> None:
         try:
             resp = self._client.post(
-                self._url,
+                url,
                 content=body,
                 headers={
                     "Content-Type": "application/x-protobuf",
-                    "Authorization": f"Bearer {token}",
+                    "Authorization": auth,
                 },
                 timeout=ATTEMPT_TIMEOUT,
                 follow_redirects=False,

@@ -2,6 +2,8 @@ package ingest
 
 import (
 	"context"
+	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -39,9 +41,32 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func newShipper(t *testing.T, s *server, queue int) *Shipper {
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
-	sh := New(Config{BaseURL: srv.URL, Client: srv.Client(), QueueSize: queue})
+	// The fallback is always on: park it on a server that never accepts, so single-destination
+	// tests only exercise the primary.
+	fb := &server{statuses: []int{503, 503, 503}}
+	fsrv := httptest.NewServer(fb)
+	t.Cleanup(fsrv.Close)
+	sh := New(Config{BaseURL: srv.URL, FallbackBaseURL: fsrv.URL, Client: srv.Client(), QueueSize: queue})
 	sh.backoff = time.Millisecond
 	return sh
+}
+
+// newTwoDestShipper wires the primary and Cloudflare fallback destinations to separate servers.
+func newTwoDestShipper(t *testing.T, primary, fallback *server) *Shipper {
+	psrv := httptest.NewServer(primary)
+	t.Cleanup(psrv.Close)
+	fsrv := httptest.NewServer(fallback)
+	t.Cleanup(fsrv.Close)
+	sh := New(Config{BaseURL: psrv.URL, FallbackBaseURL: fsrv.URL, Client: psrv.Client()})
+	sh.backoff = time.Millisecond
+	return sh
+}
+
+// logToken returns a bare Ed25519-shaped JWT as the state-to-wasm compiler issues them.
+func logToken(account string) string {
+	payload := fmt.Sprintf(`{"sub":%q,"scope":"logs:write"}`, account)
+	return "eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiSldUIn0." +
+		base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".c2lnbmF0dXJl"
 }
 
 func TestShipsVerbatimWithToken(t *testing.T) {
@@ -83,6 +108,72 @@ func TestRetries(t *testing.T) {
 				t.Errorf("requests=%d failed=%d, want %d %d", len(s.got), sh.Failed(), tc.requests, tc.failed)
 			}
 		})
+	}
+}
+
+// The primary exhausted its retries: the same request is retried on the fallback, with the
+// same log token.
+func TestFallbackAfterPrimaryExhaustsRetries(t *testing.T) {
+	primary := &server{statuses: []int{503, 503, 503}}
+	fb := &server{}
+	sh := newTwoDestShipper(t, primary, fb)
+	sh.Enqueue([]byte("batch-1"), logToken("acc-1"))
+	if err := sh.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(primary.got) != 3 {
+		t.Errorf("primary requests=%d, want 3", len(primary.got))
+	}
+	if len(fb.got) != 1 {
+		t.Fatalf("fallback requests=%d, want 1", len(fb.got))
+	}
+	got := fb.got[0]
+	if got.path != "/v1/flagLogs:ingest" || got.auth != "Bearer "+logToken("acc-1") || got.contentType != "application/x-protobuf" || got.body != "batch-1" {
+		t.Errorf("fallback request %+v", got)
+	}
+	if sh.Failed() != 0 {
+		t.Errorf("Failed()=%d, want 0", sh.Failed())
+	}
+}
+
+func TestFallbackRetriesAndThenSucceeds(t *testing.T) {
+	primary := &server{statuses: []int{503, 503, 503}}
+	fb := &server{statuses: []int{503, 503}}
+	sh := newTwoDestShipper(t, primary, fb)
+	sh.Enqueue([]byte("b"), logToken("acc-1"))
+	if err := sh.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(fb.got) != 3 || sh.Failed() != 0 {
+		t.Errorf("fallback requests=%d failed=%d, want 3 0", len(fb.got), sh.Failed())
+	}
+}
+
+// A non-retryable rejection means the batch or token is bad, not that the host is down:
+// the fallback is not tried.
+func TestNoFallbackOnNonRetryableStatus(t *testing.T) {
+	primary := &server{statuses: []int{400}}
+	fb := &server{}
+	sh := newTwoDestShipper(t, primary, fb)
+	sh.Enqueue([]byte("b"), logToken("acc-1"))
+	if err := sh.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(primary.got) != 1 || len(fb.got) != 0 || sh.Failed() != 1 {
+		t.Errorf("primary=%d fallback=%d failed=%d, want 1 0 1", len(primary.got), len(fb.got), sh.Failed())
+	}
+}
+
+func TestBothDestinationsFailCountsOnce(t *testing.T) {
+	primary := &server{statuses: []int{503, 503, 503}}
+	fb := &server{statuses: []int{503, 503, 503}}
+	sh := newTwoDestShipper(t, primary, fb)
+	sh.Enqueue([]byte("b"), logToken("acc-1"))
+	if err := sh.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(primary.got) != 3 || len(fb.got) != 3 || sh.Failed() != 1 {
+		t.Errorf("primary=%d fallback=%d failed=%d, want 3 3 1", len(primary.got), len(fb.got), sh.Failed())
 	}
 }
 

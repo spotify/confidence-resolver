@@ -9,6 +9,7 @@ import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import org.junit.jupiter.api.AfterEach;
@@ -25,19 +26,101 @@ class LogShipperTest {
   }
 
   private LogShipper newShipper(int queueSize) {
-    FakeIngest server = new FakeIngest();
+    return newShipperFor(new FakeIngest(), queueSize);
+  }
+
+  /** A shipper with the fallback parked on a server that never accepts. */
+  private LogShipper newShipperFor(FakeIngest server, int queueSize) {
     servers.add(server);
-    LogShipper shipper = new LogShipper(server.url(), server.client(), queueSize, t -> {});
+    FakeIngest parked = new FakeIngest(List.of(503, 503, 503), false);
+    servers.add(parked);
+    LogShipper shipper =
+        new LogShipper(server.url(), server.client(), queueSize, t -> {}, parked.url());
     shipper.backoffMillis = 1;
     return shipper;
+  }
+
+  /** A shipper with the Cloudflare ingestor fallback pointed at a second fake server. */
+  private LogShipper newTwoDestShipper(FakeIngest primary, FakeIngest fallback) {
+    servers.add(primary);
+    servers.add(fallback);
+    LogShipper shipper =
+        new LogShipper(primary.url(), primary.client(), 0, t -> {}, fallback.url());
+    shipper.backoffMillis = 1;
+    return shipper;
+  }
+
+  /** A bare Ed25519-shaped JWT as the compiler issues them. */
+  private static String logToken(String account) {
+    String payload = "{\"sub\":\"" + account + "\",\"scope\":\"logs:write\"}";
+    return "eyJhbGciOiJFZDI1NTE5IiwidHlwIjoiSldUIn0."
+        + Base64.getUrlEncoder()
+            .withoutPadding()
+            .encodeToString(payload.getBytes(StandardCharsets.UTF_8))
+        + ".c2lnbmF0dXJl";
+  }
+
+  @Test
+  void fallsBackAfterThePrimaryExhaustsItsRetries() throws Exception {
+    FakeIngest primary = new FakeIngest(List.of(503, 503, 503), false);
+    FakeIngest fallback = new FakeIngest();
+    LogShipper shipper = newTwoDestShipper(primary, fallback);
+    assertThat(shipper.enqueue("batch-1".getBytes(StandardCharsets.UTF_8), logToken("acc-1")))
+        .isTrue();
+    assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
+    assertThat(primary.requests()).hasSize(3);
+    assertThat(fallback.requests()).hasSize(1);
+    Request sent = fallback.requests().get(0);
+    assertThat(sent.path()).isEqualTo("/v1/flagLogs:ingest");
+    assertThat(sent.auth()).isEqualTo("Bearer " + logToken("acc-1"));
+    assertThat(sent.contentType()).isEqualTo("application/x-protobuf");
+    assertThat(sent.body()).isEqualTo("batch-1");
+    assertThat(shipper.failed()).isZero();
+  }
+
+  @Test
+  void retriesTheFallbackBeforeGivingUp() {
+    FakeIngest primary = new FakeIngest(List.of(503, 503, 503), false);
+    FakeIngest fallback = new FakeIngest(503, 503);
+    LogShipper shipper = newTwoDestShipper(primary, fallback);
+    assertThat(shipper.enqueue("b".getBytes(StandardCharsets.UTF_8), logToken("acc-1"))).isTrue();
+    assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
+    assertThat(fallback.requests()).hasSize(3);
+    assertThat(shipper.failed()).isZero();
+  }
+
+  /**
+   * A non-retryable rejection means the batch or token is bad, not that the host is down: the
+   * fallback is not tried.
+   */
+  @Test
+  void noFallbackOnNonRetryableStatus() {
+    FakeIngest primary = new FakeIngest(400);
+    FakeIngest fallback = new FakeIngest();
+    LogShipper shipper = newTwoDestShipper(primary, fallback);
+    assertThat(shipper.enqueue("b".getBytes(StandardCharsets.UTF_8), logToken("acc-1"))).isTrue();
+    assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
+    assertThat(primary.requests()).hasSize(1);
+    assertThat(fallback.requests()).isEmpty();
+    assertThat(shipper.failed()).isEqualTo(1);
+  }
+
+  @Test
+  void bothDestinationsFailCountsOnce() {
+    FakeIngest primary = new FakeIngest(List.of(503, 503, 503), false);
+    FakeIngest fallback = new FakeIngest(List.of(503, 503, 503), false);
+    LogShipper shipper = newTwoDestShipper(primary, fallback);
+    assertThat(shipper.enqueue("b".getBytes(StandardCharsets.UTF_8), logToken("acc-1"))).isTrue();
+    assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
+    assertThat(primary.requests()).hasSize(3);
+    assertThat(fallback.requests()).hasSize(3);
+    assertThat(shipper.failed()).isEqualTo(1);
   }
 
   @Test
   void shipsVerbatimWithToken() {
     FakeIngest server = new FakeIngest();
-    servers.add(server);
-    LogShipper shipper = new LogShipper(server.url(), server.client(), 0, t -> {});
-    shipper.backoffMillis = 1;
+    LogShipper shipper = newShipperFor(server, 0);
     assertThat(shipper.enqueue("batch-1".getBytes(), "tok-a")).isTrue();
     assertThat(shipper.enqueue("batch-2".getBytes(), "tok-b")).isTrue();
     assertThat(shipper.close(Duration.ofSeconds(10))).isTrue();
@@ -58,9 +141,7 @@ class LogShipperTest {
             new Case("4xx is not retried", List.of(400), 1, 1));
     for (Case c : cases) {
       FakeIngest server = new FakeIngest(c.statuses(), false);
-      servers.add(server);
-      LogShipper shipper = new LogShipper(server.url(), server.client(), 0, t -> {});
-      shipper.backoffMillis = 1;
+      LogShipper shipper = newShipperFor(server, 0);
       assertThat(shipper.enqueue("b".getBytes(), "t")).isTrue();
       assertThat(shipper.close(Duration.ofSeconds(10))).as(c.name()).isTrue();
       assertThat(server.requests()).as(c.name()).hasSize(c.requests());
@@ -71,9 +152,7 @@ class LogShipperTest {
   @Test
   void aFullQueueDropsWithoutBlocking() throws Exception {
     FakeIngest server = new FakeIngest(List.of(), true); // every request blocks until released
-    servers.add(server);
-    LogShipper shipper = new LogShipper(server.url(), server.client(), 1, t -> {});
-    shipper.backoffMillis = 1;
+    LogShipper shipper = newShipperFor(server, 1);
     int sent = 0;
     for (int i = 0; i < 10; i++) {
       if (shipper.enqueue("b".getBytes(), "t")) {
@@ -94,9 +173,7 @@ class LogShipperTest {
   @Test
   void closeHonoursTheDeadline() throws Exception {
     FakeIngest server = new FakeIngest(List.of(), true); // stalls the delivery thread
-    servers.add(server);
-    LogShipper shipper = new LogShipper(server.url(), server.client(), 0, t -> {});
-    shipper.backoffMillis = 1;
+    LogShipper shipper = newShipperFor(server, 0);
     assertThat(shipper.enqueue("b".getBytes(), "t")).isTrue();
     long started = System.nanoTime();
     boolean drained = shipper.close(Duration.ofMillis(20));
