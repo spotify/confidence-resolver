@@ -71,6 +71,13 @@ const ok = async (etag = '"v1"') =>
   new Response(await seal(WASM, 'log-token'), { status: 200, headers: { ETag: etag } });
 
 describe('Fetcher', () => {
+  it('trims trailing slashes without changing internal slashes', async () => {
+    const base = 'https://cdn.example/a//b';
+    const url = await moduleUrl(base, SECRET);
+    expect(url).toMatch(/^https:\/\/cdn\.example\/a\/\/b\/modules\//);
+    expect(await moduleUrl(base + '/'.repeat(10_000), SECRET)).toBe(url);
+  });
+
   it('fetches the single-threaded profile from the hashed path and decrypts it', async () => {
     const body = await ok();
     const { fetch, calls } = server([() => body]);

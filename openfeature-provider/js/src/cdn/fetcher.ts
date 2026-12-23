@@ -70,8 +70,14 @@ async function modulePath(clientSecret: string): Promise<string> {
   return `/modules/${hash}/${PROFILE.toLowerCase()}.wasm.enc`;
 }
 
+function trimTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === '/') end--;
+  return url.slice(0, end);
+}
+
 export async function moduleUrl(cdnUrl: string, clientSecret: string): Promise<string> {
-  return `${cdnUrl.replace(/\/+$/, '')}${await modulePath(clientSecret)}`;
+  return `${trimTrailingSlashes(cdnUrl)}${await modulePath(clientSecret)}`;
 }
 
 /** Polls one credential's module, with ETags for conditional requests. */
@@ -91,7 +97,7 @@ export class Fetcher {
   /** Throws TerminalError if the encryption key is malformed. */
   static async create(options: FetcherOptions): Promise<Fetcher> {
     const key = await importModuleKey(options.encryptionKey);
-    const base = (options.cdnUrl ?? DEFAULT_CDN_URL).replace(/\/+$/, '');
+    const base = trimTrailingSlashes(options.cdnUrl ?? DEFAULT_CDN_URL);
     const backups =
       base === DEFAULT_CDN_URL
         ? [AK_CDN_URL, FA_CDN_URL]
