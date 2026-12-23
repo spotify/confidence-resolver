@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.26.0-rc3](https://github.com/spotify/confidence-resolver/compare/openfeature-provider-js-v0.26.0-rc2...openfeature-provider-js-v0.26.0-rc3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **js:** log exposure again when the client bundle's resolve changes ([#756](https://github.com/spotify/confidence-resolver/issues/756)) ([d01e96d](https://github.com/spotify/confidence-resolver/commit/d01e96d1945f8923e6f094769c47119faa5b204d))
+
 ## [0.26.0-rc2](https://github.com/spotify/confidence-resolver/compare/openfeature-provider-js-v0.26.0-rc1...openfeature-provider-js-v0.26.0-rc2) (2026-12-21)
 
 
