@@ -246,22 +246,31 @@ When you resolve flags with `apply=false`, the response includes a **resolve tok
 
 ### What the resolve token contains
 
-The resolve token is **not encrypted**. It is a serialized payload that includes, among other things:
+The local providers do **not** encrypt or authenticate the resolve token: it is a plain serialized protobuf (`ResolveToken`) that anyone holding it can decode and re-encode. For each flag resolved with `apply=false` it records:
 
-- The full evaluation context used during resolution (targeting key and any attributes you passed in)
-- Which variant each flag was resolved to
+- The resolve ID
+- The flag name, and the rule, segment and variant it resolved to (or the default reason when no variant was assigned)
+- The targeting key and targeting key selector
+- The assignment ID and any fallthrough assignments
 
-### Recommendation
+The evaluation context attributes are **not** included; the token's evaluation context field is left empty.
 
-If any of that data is sensitive (PII in the evaluation context, variant assignments you don't want exposed to end users), do not let the raw token leave your backend. Encrypt the token at the trust boundary and decrypt it again before handing it back to the provider's apply call:
+### Seal tokens that leave your backend
+
+If the resolve token leaves your backend (sent to a browser, written to storage, put on a queue), seal it with authenticated encryption such as AES-GCM, and verify and decrypt it on your backend before passing it to the provider's apply call. Reject any token that fails verification.
+
+On apply, the provider trusts the token's contents and turns them directly into exposure events. A modified token would record exposures for variants or targeting keys that were never resolved, contaminating experiment results. Encryption that only hides the data without authenticating it (for example, AES-CBC without a MAC) is not enough.
 
 ```
 backend ──[ resolve(apply=false) ]──► resolve token (plaintext)
-backend ──[ encrypt ]──► opaque token ──► client / storage / queue
-client ──► opaque token ──► backend ──[ decrypt ]──► resolve token ──► provider.applyFlag(...)
+backend ──[ seal (AES-GCM) ]──► sealed token ──► client / storage / queue
+client ──► sealed token ──► backend ──[ verify + decrypt, reject on failure ]──► resolve token ──► provider apply
 ```
 
-The provider only needs to see the original token at apply time — anything you wrap around it in transit is up to you.
+The provider only needs to see the original token at apply time; how you seal it in transit is up to you. The JavaScript React integration already handles this:
+
+- **Next.js App Router:** the raw token is stripped from the bundle and kept server-side in the server-action closure. See [Resolve Token Security](js/README-REACT.md#resolve-token-security).
+- **Next.js Pages Router:** the token is sealed with AES-256-GCM using the server-only `CONFIDENCE_TOKEN_KEY` before it reaches the browser. See [Pages Router resolve token security](js/README-REACT.md#resolve-token-security-1).
 
 ---
 
