@@ -25,7 +25,11 @@ import (
 // DefaultBaseURL is the production module CDN.
 const DefaultBaseURL = "https://confidence-resolver-module-cdn.spotifycdn.com"
 
+// DefaultFallbackBaseURL is the fallback resolver endpoint during CDN outages.
+const DefaultFallbackBaseURL = "https://resolver.confidence.dev"
+
 const (
+	defaultFetchTimeout    = 30 * time.Second
 	defaultRegistrationURL = "https://resolver.confidence.dev/v1/profile:register"
 	registrationTimeout    = 10 * time.Second
 )
@@ -54,6 +58,8 @@ func (e *TerminalError) Unwrap() error { return e.Err }
 // Fetcher polls one credential's module, using ETags for conditional requests.
 type Fetcher struct {
 	url                string
+	fallbackURL        string
+	path               string
 	aead               cipher.AEAD
 	client             *http.Client
 	registrationURL    string
@@ -103,9 +109,19 @@ func NewFetcher(clientSecret string, key []byte, profile, baseURL, registrationU
 	}
 	registrationBody, _ := json.Marshal(map[string]string{"profile": profile})
 	sum := sha256.Sum256([]byte(clientSecret))
+	path := "/modules/" + hex.EncodeToString(sum[:]) + "/" + strings.ToLower(profile) + ".wasm.enc"
+	var fallbackURL string
+	if baseURL == "" || strings.TrimRight(baseURL, "/") == DefaultBaseURL {
+		fallbackURL = DefaultFallbackBaseURL + path
+	}
+	if baseURL == "" {
+		baseURL = DefaultBaseURL
+	}
 	return &Fetcher{
-		url:  strings.TrimRight(baseURL, "/") + "/modules/" + hex.EncodeToString(sum[:]) + "/" + strings.ToLower(profile) + ".wasm.enc",
-		aead: aead, client: client, clientSecret: clientSecret,
+		url:         strings.TrimRight(baseURL, "/") + path,
+		fallbackURL: fallbackURL,
+		path:        path,
+		aead:        aead, client: client, clientSecret: clientSecret,
 		registrationURL:    registrationURL,
 		registrationBody:   registrationBody,
 		registrationClient: registrationClient,
@@ -116,8 +132,57 @@ func NewFetcher(clientSecret string, key []byte, profile, baseURL, registrationU
 // last accepted ETag. Call Accept once the module is installed, so that a module that fails to
 // install is fetched again.
 func (f *Fetcher) Fetch(ctx context.Context) (*Module, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	f.mu.Lock()
 	defer f.mu.Unlock()
+
+	deadline, hasDeadline := ctx.Deadline()
+	var cancel context.CancelFunc
+	if !hasDeadline {
+		ctx, cancel = context.WithTimeout(ctx, defaultFetchTimeout)
+		defer cancel()
+		deadline, _ = ctx.Deadline()
+	}
+
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return nil, ctx.Err()
+	}
+
+	primaryCtx := ctx
+	var primaryCancel context.CancelFunc
+	if f.fallbackURL != "" {
+		primaryTimeout := remaining / 2
+		if primaryTimeout < time.Millisecond {
+			primaryTimeout = time.Millisecond
+		}
+		primaryCtx, primaryCancel = context.WithTimeout(ctx, primaryTimeout)
+	}
+
+	m, err := f.fetchPrimary(primaryCtx)
+	if primaryCancel != nil {
+		primaryCancel()
+	}
+
+	if err == nil || errors.Is(err, ErrNotModified) || errors.Is(err, ErrNotPublished) {
+		return m, err
+	}
+	var term *TerminalError
+	if errors.As(err, &term) || f.fallbackURL == "" || ctx.Err() != nil {
+		return nil, err
+	}
+
+	fallbackM, fallbackErr := f.fetchFallback(ctx)
+	if fallbackErr != nil {
+		return nil, fallbackErr
+	}
+	return fallbackM, nil
+}
+
+func (f *Fetcher) fetchPrimary(ctx context.Context) (*Module, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -154,6 +219,79 @@ func (f *Fetcher) Fetch(ctx context.Context) (*Module, error) {
 		return nil, &TerminalError{err}
 	}
 	m.ETag = resp.Header.Get("ETag")
+	return m, nil
+}
+
+func (f *Fetcher) fetchFallback(ctx context.Context) (*Module, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.fallbackURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	if f.etag != "" {
+		req.Header.Set("If-None-Match", f.etag)
+	}
+
+	noRedirectClient := *f.client
+	noRedirectClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	resp, err := noRedirectClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("module fallback route: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusTemporaryRedirect {
+		return nil, fmt.Errorf("module fallback route: HTTP %d", resp.StatusCode)
+	}
+
+	loc := resp.Header.Get("Location")
+	if loc == "" {
+		return nil, errors.New("module fallback: missing Location header")
+	}
+
+	locURL, err := req.URL.Parse(loc)
+	if err != nil {
+		return nil, errors.New("module fallback: invalid redirect location")
+	}
+
+	expectedPath := "/confidence-per-client-modules" + f.path
+	if locURL.Scheme != "https" || locURL.Host != "storage.googleapis.com" || locURL.Path != expectedPath {
+		return nil, errors.New("module fallback: invalid redirect target")
+	}
+
+	gcsReq, err := http.NewRequestWithContext(ctx, http.MethodGet, loc, nil)
+	if err != nil {
+		return nil, err
+	}
+	if f.etag != "" {
+		gcsReq.Header.Set("If-None-Match", f.etag)
+	}
+	gcsResp, err := f.client.Do(gcsReq)
+	if err != nil {
+		return nil, fmt.Errorf("module fallback storage: %w", err)
+	}
+	defer gcsResp.Body.Close()
+
+	if gcsResp.StatusCode == http.StatusNotModified {
+		return nil, ErrNotModified
+	}
+	if gcsResp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("module fallback storage: HTTP %d", gcsResp.StatusCode)
+	}
+
+	body, err := io.ReadAll(gcsResp.Body)
+	if err != nil {
+		return nil, err
+	}
+	m, err := f.decrypt(body)
+	if err != nil {
+		return nil, &TerminalError{err}
+	}
+	m.ETag = gcsResp.Header.Get("ETag")
 	return m, nil
 }
 

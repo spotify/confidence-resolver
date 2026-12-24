@@ -2,6 +2,9 @@ package com.spotify.confidence.sdk.internal.cdn;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import com.google.protobuf.ByteString;
 import com.spotify.confidence.flags.wasm.v1.ClientModule;
@@ -11,11 +14,16 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.crypto.Cipher;
@@ -243,6 +251,119 @@ class CdnFetcherTest {
   }
 
   @Test
+  void fallbackOnTransientError() throws Exception {
+    byte[] key = newKey();
+    byte[] artifact = encrypt(key, module(new byte[] {9, 9, 9}, "jwt-fallback"));
+    String path = "/modules/" + sha256Hex(SECRET) + "/test_profile_1.wasm.enc";
+    String location =
+        "https://storage.googleapis.com/confidence-per-client-modules" + path + "?sig=1";
+    HttpClient client = mock();
+    when(client.<byte[]>send(any(), any()))
+        .thenAnswer(
+            call -> {
+              HttpRequest request = call.getArgument(0);
+              HttpResponse<byte[]> response = mock();
+              String url = request.uri().toString();
+              if (url.equals(CdnFetcher.DEFAULT_BASE_URL + path)) {
+                when(response.statusCode()).thenReturn(500);
+              } else if (url.equals(CdnFetcher.DEFAULT_FALLBACK_BASE_URL + path)) {
+                when(response.statusCode()).thenReturn(307);
+                when(response.headers())
+                    .thenReturn(
+                        HttpHeaders.of(
+                            Map.of("Location", List.of(location)), (name, value) -> true));
+              } else if (url.equals(location)) {
+                when(response.statusCode()).thenReturn(200);
+                when(response.body()).thenReturn(artifact);
+                when(response.headers())
+                    .thenReturn(
+                        HttpHeaders.of(
+                            Map.of("ETag", List.of("\"v-fallback\"")), (name, value) -> true));
+              } else {
+                throw new AssertionError("unexpected module URL: " + url);
+              }
+              return response;
+            });
+
+    var result = CdnFetcher.create(SECRET, key, null, PROFILE, client).fetch();
+    assertThat(result.wasm()).containsExactly(9, 9, 9);
+    assertThat(result.etag()).isEqualTo("\"v-fallback\"");
+  }
+
+  @Test
+  void fallbackRejectsInvalidRedirectTarget() throws Exception {
+    byte[] key = newKey();
+    cdn = new FakeCdn(503, new byte[0], null);
+    String path = "/modules/" + sha256Hex(SECRET) + "/test_profile_1.wasm.enc";
+
+    HttpServer fakeFallback = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    AtomicReference<String> locationHeader = new AtomicReference<>("https://evil.com" + path);
+    fakeFallback.createContext(
+        path,
+        exchange -> {
+          exchange.getResponseHeaders().add("Location", locationHeader.get());
+          exchange.sendResponseHeaders(307, -1);
+          exchange.close();
+        });
+    fakeFallback.start();
+
+    try {
+      CdnFetcher fetcher =
+          CdnFetcher.createForTest(
+              SECRET,
+              key,
+              cdn.url(),
+              PROFILE,
+              HttpClient.newHttpClient(),
+              registrationUrl(cdn.url()),
+              "http://127.0.0.1:" + fakeFallback.getAddress().getPort());
+
+      assertThatThrownBy(fetcher::fetch)
+          .isInstanceOf(CdnException.class)
+          .hasMessageContaining("invalid redirect target");
+
+      // Wrong path
+      locationHeader.set("https://storage.googleapis.com/wrong-bucket" + path);
+      assertThatThrownBy(fetcher::fetch)
+          .isInstanceOf(CdnException.class)
+          .hasMessageContaining("invalid redirect target");
+
+      // HTTP instead of HTTPS
+      locationHeader.set("http://storage.googleapis.com/confidence-per-client-modules" + path);
+      assertThatThrownBy(fetcher::fetch)
+          .isInstanceOf(CdnException.class)
+          .hasMessageContaining("invalid redirect target");
+    } finally {
+      fakeFallback.stop(0);
+    }
+  }
+
+  @Test
+  void fallbackSkippedOnCustomBaseUrl() {
+    byte[] key = newKey();
+    cdn = new FakeCdn(500, new byte[0], null);
+    CdnFetcher fetcher =
+        CdnFetcher.create(SECRET, key, cdn.url(), PROFILE, HttpClient.newHttpClient());
+
+    assertThatThrownBy(fetcher::fetch)
+        .isInstanceOf(CdnException.class)
+        .hasMessageContaining("module CDN: 500");
+  }
+
+  @Test
+  void fallbackSkippedOnPrimary404() {
+    startResolver(
+        exchange -> {
+          exchange.sendResponseHeaders(200, -1);
+          exchange.close();
+        });
+    cdn = new FakeCdn(404, new byte[0], null);
+    CdnFetcher fetcher = cdn.fetcher(newKey());
+
+    assertThatThrownBy(fetcher::fetch).isInstanceOf(NotPublishedException.class);
+  }
+
+  @Test
   void parsesValidatingKeys() {
     String valid = "aB".repeat(32);
     assertThat(CdnFetcher.parseKey(valid)).hasSize(32);
@@ -252,6 +373,63 @@ class CdnFetcherTest {
       assertThatThrownBy(() -> CdnFetcher.parseKey(bad))
           .as("key %s", bad == null ? "null" : "len " + bad.length())
           .isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  void fallbackOnPrimaryTimeout() throws Exception {
+    HttpClient client = mock();
+    HttpResponse<byte[]> unavailable = mock();
+    when(unavailable.statusCode()).thenReturn(503);
+    when(client.<byte[]>send(any(), any()))
+        .thenThrow(new HttpTimeoutException("primary timed out"))
+        .thenReturn(unavailable);
+
+    CdnFetcher fetcher = CdnFetcher.create(SECRET, newKey(), null, PROFILE, client);
+    assertThatThrownBy(fetcher::fetch)
+        .isInstanceOf(CdnException.class)
+        .hasMessage("module fallback route: 503");
+  }
+
+  @Test
+  void cancellationHonoredWithoutFallback() throws Exception {
+    byte[] key = newKey();
+    cdn = new FakeCdn(500, new byte[0], null);
+    String path = "/modules/" + sha256Hex(SECRET) + "/test_profile_1.wasm.enc";
+    HttpServer fakeFallback = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    java.util.concurrent.atomic.AtomicBoolean fallbackCalled =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    fakeFallback.createContext(
+        path,
+        exchange -> {
+          fallbackCalled.set(true);
+          exchange.sendResponseHeaders(307, -1);
+          exchange.close();
+        });
+    fakeFallback.start();
+
+    try {
+      CdnFetcher fetcher =
+          CdnFetcher.createForTest(
+              SECRET,
+              key,
+              cdn.url(),
+              PROFILE,
+              HttpClient.newHttpClient(),
+              registrationUrl(cdn.url()),
+              "http://127.0.0.1:" + fakeFallback.getAddress().getPort());
+
+      Thread.currentThread().interrupt();
+      try {
+        assertThatThrownBy(fetcher::fetch)
+            .isInstanceOf(CdnException.class)
+            .hasMessageContaining("interrupted");
+      } finally {
+        Thread.interrupted(); // clear status
+      }
+      assertThat(fallbackCalled.get()).isFalse();
+    } finally {
+      fakeFallback.stop(0);
     }
   }
 
